@@ -3,7 +3,13 @@ import type { CliContext } from "../../cli/context.js";
 import { assertExpectedIdentity } from "../../core/client.js";
 import { CliError } from "../../core/errors.js";
 import { formatKeyValue } from "../../core/output.js";
-import { exchangeNotifyToken, mapNotifyError, sendNotify, type NotifySendResult } from "./client.js";
+import {
+  exchangeNotifyToken,
+  mapNotifyError,
+  revokeNotifyToken,
+  sendNotify,
+  type NotifySendResult,
+} from "./client.js";
 import {
   getNotifyToken,
   listNotifyEndpoints,
@@ -17,7 +23,7 @@ import {
 const ISSUE_IDENTIFIER = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_TARGET_LENGTH = 64;
-const MAX_USERNAME_LENGTH = 120;
+const DEFAULT_BACKOFF_MS = [1000, 2000, 5000];
 
 export interface NotifyEmailOptions {
   endpoint?: string;
@@ -62,18 +68,25 @@ export function normalizeTarget(raw: string): string {
   );
 }
 
-export function normalizeUsername(raw: string): string {
-  const value = raw.trim().replace(/^@+/, "");
+/**
+ * Recipients are Linear user UUIDs, never email addresses and never usernames:
+ * UUIDs survive renames and cannot be used to reach an address of the caller's choosing.
+ */
+export function normalizeRecipient(raw: string): string {
+  const value = raw.trim();
   if (!value) {
-    throw new CliError("VALIDATION_ERROR", "Notify username must not be empty.");
-  }
-  if (value.length > MAX_USERNAME_LENGTH) {
-    throw new CliError("VALIDATION_ERROR", `Notify username exceeds ${MAX_USERNAME_LENGTH} characters.`);
+    throw new CliError("VALIDATION_ERROR", "Notify recipient must not be empty.");
   }
   if (/[\r\n\t]/.test(value)) {
-    throw new CliError("VALIDATION_ERROR", "Notify username must not contain control characters.");
+    throw new CliError("VALIDATION_ERROR", "Notify recipient must not contain control characters.");
   }
-  return value;
+  if (!UUID.test(value)) {
+    throw new CliError(
+      "VALIDATION_ERROR",
+      `Notify recipient '${value}' is not a Linear user UUID. Use 'linear team members <team> --json' to look up the member UUID.`,
+    );
+  }
+  return value.toLowerCase();
 }
 
 function resolveEndpoint(ctx: CliContext, flagEndpoint?: string): string {
@@ -105,6 +118,26 @@ function parseTimeout(raw?: string): number | undefined {
   return Math.round(value);
 }
 
+/**
+ * KV is eventually consistent, so a freshly minted token hash can be unreadable for a short
+ * while. Retry with backoff before concluding that the token is invalid.
+ */
+function resolveBackoff(ctx: CliContext): number[] {
+  const raw = ctx.env.LINEAR_NOTIFY_BACKOFF_MS?.trim();
+  if (!raw) {
+    return DEFAULT_BACKOFF_MS;
+  }
+  const parsed = raw
+    .split(",")
+    .map((part) => Number(part.trim()))
+    .filter((value) => Number.isFinite(value) && value >= 0);
+  return parsed.length > 0 ? parsed : DEFAULT_BACKOFF_MS;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function guardIdentity(ctx: CliContext): Promise<void> {
   const status = await ctx.authService.getStatus(ctx.cwd);
   if (status.binding) {
@@ -133,7 +166,7 @@ async function exchangeToken(ctx: CliContext, endpoint: string, timeoutMs?: numb
     if (res.status === 401) {
       throw new CliError(
         "AUTH_REQUIRED",
-        res.errorCode === "linear_key_revoked"
+        res.errorCode === "linear_key_revoked" || res.errorCode === "invalid_linear_credential"
           ? "Your Linear credential is no longer valid (revoked or expired). Run 'linear auth login' in this folder."
           : `Notify service could not verify your Linear credential: ${res.errorMessage ?? "unauthorized"}`,
         { details: { notifyCode: res.errorCode } },
@@ -147,6 +180,7 @@ async function exchangeToken(ctx: CliContext, endpoint: string, timeoutMs?: numb
     linearUserId: res.result.linearUserId,
     linearUserName: res.result.linearUserName,
     createdAt: new Date().toISOString(),
+    ...(res.result.orgId ? { orgId: res.result.orgId } : {}),
     ...(res.result.expiresAt ? { expiresAt: res.result.expiresAt } : {}),
   };
   ctx.output.addSecretToRedact(record.token);
@@ -154,9 +188,23 @@ async function exchangeToken(ctx: CliContext, endpoint: string, timeoutMs?: numb
   return record;
 }
 
+async function sendOnce(
+  ctx: CliContext,
+  params: { endpoint: string; token: string; target: string; recipient: string; timeoutMs?: number },
+) {
+  return sendNotify({
+    endpoint: params.endpoint,
+    token: params.token,
+    target: params.target,
+    recipient: params.recipient,
+    fetchImpl: ctx.fetchImpl,
+    timeoutMs: params.timeoutMs,
+  });
+}
+
 async function deliver(
   ctx: CliContext,
-  params: { endpoint: string; target: string; username: string; timeoutMs?: number },
+  params: { endpoint: string; target: string; recipient: string; timeoutMs?: number },
 ): Promise<{ result: NotifySendResult; record: NotifyTokenRecord; reauthenticated: boolean }> {
   const tokenFile = resolveNotifyTokenPath(ctx.env);
   let record = getNotifyToken(tokenFile, params.endpoint);
@@ -165,30 +213,39 @@ async function deliver(
   }
   ctx.output.addSecretToRedact(record.token);
 
-  let res = await sendNotify({
-    endpoint: params.endpoint,
-    token: record.token,
-    target: params.target,
-    username: params.username,
-    fetchImpl: ctx.fetchImpl,
-    timeoutMs: params.timeoutMs,
-  });
+  let res = await sendOnce(ctx, { ...params, token: record.token });
+
+  // 401 invalid_token can simply mean "KV has not propagated the new hash yet", so retry the
+  // same token with backoff first. Only then assume the token really is gone and re-exchange.
+  if (res.status === 401 && (res.errorCode === "invalid_token" || res.errorCode === "missing_token")) {
+    for (const delay of resolveBackoff(ctx)) {
+      await sleep(delay);
+      res = await sendOnce(ctx, { ...params, token: record.token });
+      if (!(res.status === 401 && (res.errorCode === "invalid_token" || res.errorCode === "missing_token"))) {
+        break;
+      }
+    }
+  }
 
   let reauthenticated = false;
   if (res.status === 401 && (res.errorCode === "invalid_token" || res.errorCode === "missing_token")) {
-    // Token rotated or revoked server-side: silently re-exchange once with the folder's
-    // Linear credential, then replay the send. A second failure is reported as-is.
+    // Token rotated or expired server-side: re-exchange once with the folder's Linear
+    // credential, then replay the send. A second failure is reported as-is.
     removeNotifyToken(tokenFile, params.endpoint);
     record = await exchangeToken(ctx, params.endpoint, params.timeoutMs);
     reauthenticated = true;
-    res = await sendNotify({
-      endpoint: params.endpoint,
-      token: record.token,
-      target: params.target,
-      username: params.username,
-      fetchImpl: ctx.fetchImpl,
-      timeoutMs: params.timeoutMs,
-    });
+    res = await sendOnce(ctx, { ...params, token: record.token });
+  }
+
+  // token_revoked must NOT be retried or re-exchanged: revocation is an administrative act.
+  if (res.status === 503) {
+    for (const delay of resolveBackoff(ctx)) {
+      await sleep(delay);
+      res = await sendOnce(ctx, { ...params, token: record.token });
+      if (res.status !== 503) {
+        break;
+      }
+    }
   }
 
   if (!res.ok || !res.data) {
@@ -211,30 +268,30 @@ export function registerNotifyCommands(program: Command, getContext: () => CliCo
     .command("email")
     .description("Deliver an issue identifier or project UUID to a teammate's mapped email address")
     .argument("<target>", "Linear issue identifier (e.g. NIN-123) or project UUID")
-    .argument("<username>", "Linear username whose mapped email address receives the message")
+    .argument("<linearUserId>", "Recipient's Linear user UUID (see 'linear team members <team> --json')")
     .option("--endpoint <url>", "Notify service base URL (overrides LINEAR_NOTIFY_ENDPOINT)")
     .option("--timeout <ms>", "Per-request timeout in milliseconds (default 10000)")
-    .action(async (rawTarget: string, rawUsername: string, opts: NotifyEmailOptions) => {
+    .action(async (rawTarget: string, rawRecipient: string, opts: NotifyEmailOptions) => {
       const ctx = getContext();
       const target = normalizeTarget(rawTarget);
-      const username = normalizeUsername(rawUsername);
+      const recipient = normalizeRecipient(rawRecipient);
       const endpoint = resolveEndpoint(ctx, opts.endpoint);
       const timeoutMs = parseTimeout(opts.timeout);
 
       await guardIdentity(ctx);
 
       if (ctx.options.dryRun) {
-        ctx.output.dryRun("notify.email", { endpoint, channel: "email", target, username });
+        ctx.output.dryRun("notify.email", { endpoint, channel: "email", target, recipient });
         return;
       }
 
-      const { result, reauthenticated } = await deliver(ctx, { endpoint, target, username, timeoutMs });
+      const { result, reauthenticated } = await deliver(ctx, { endpoint, target, recipient, timeoutMs });
       ctx.output.success(
         {
           channel: "email",
           endpoint,
           target,
-          username,
+          recipient,
           to: result.to,
           messageId: result.messageId,
           ...(reauthenticated ? { reauthenticated: true } : {}),
@@ -337,7 +394,7 @@ export function registerNotifyCommands(program: Command, getContext: () => CliCo
 
   notify
     .command("logout")
-    .description("Remove stored notify tokens")
+    .description("Revoke stored notify tokens (server-side) and remove them locally")
     .option("--endpoint <url>", "Only remove the token for this endpoint")
     .option("--all", "Remove tokens for every endpoint")
     .action(async (opts: NotifyLogoutOptions) => {
@@ -352,27 +409,54 @@ export function registerNotifyCommands(program: Command, getContext: () => CliCo
         return;
       }
 
+      const targets = opts.all
+        ? listNotifyEndpoints(tokenFile).map(({ endpoint }) => endpoint)
+        : [normalizeEndpoint(opts.endpoint!)];
+
       const removed: string[] = [];
-      if (opts.all) {
-        for (const { endpoint } of listNotifyEndpoints(tokenFile)) {
-          if (removeNotifyToken(tokenFile, endpoint)) {
-            removed.push(endpoint);
-          }
+      const revokeFailures: string[] = [];
+
+      for (const endpoint of targets) {
+        const record = getNotifyToken(tokenFile, endpoint);
+        if (!record) {
+          continue;
         }
-      } else {
-        const endpoint = normalizeEndpoint(opts.endpoint!);
+        ctx.output.addSecretToRedact(record.token);
+        let revoked = false;
+        try {
+          const res = await revokeNotifyToken({
+            endpoint,
+            token: record.token,
+            fetchImpl: ctx.fetchImpl,
+          });
+          // 401 means the service already considers it invalid; nothing left to revoke.
+          revoked = res.ok || res.status === 401;
+        } catch (cause) {
+          revoked = false;
+        }
+        if (!revoked) {
+          revokeFailures.push(endpoint);
+        }
         if (removeNotifyToken(tokenFile, endpoint)) {
           removed.push(endpoint);
         }
       }
 
+      const warning =
+        revokeFailures.length > 0
+          ? `Server-side revocation failed for ${revokeFailures.join(", ")}. The token stays valid until it expires; retry 'linear notify logout' when the service is reachable.`
+          : undefined;
+
       ctx.output.success(
-        { removed, tokenFile },
+        { removed, tokenFile, ...(warning ? { warning } : {}) },
         {
-          human:
-            removed.length === 0
-              ? `No notify token to remove in ${tokenFile}`
-              : `Removed notify token(s): ${removed.join(", ")}`,
+          human: () =>
+            [
+              removed.length === 0
+                ? `No notify token to remove in ${tokenFile}`
+                : `Removed notify token(s): ${removed.join(", ")}`,
+              ...(warning ? [`Warning: ${warning}`] : []),
+            ].join("\n"),
         },
       );
     });

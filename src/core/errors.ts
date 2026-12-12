@@ -12,6 +12,7 @@ export const ExitCode = {
   OUTCOME_UNKNOWN: 8,
   UNSUPPORTED_BY_PUBLIC_API: 9,
   NETWORK_ERROR: 10,
+  DELIVERY_FAILED: 11,
 } as const;
 
 export type ExitCodeValue = (typeof ExitCode)[keyof typeof ExitCode];
@@ -26,7 +27,8 @@ export type ErrorCode =
   | "RATE_LIMITED"
   | "OUTCOME_UNKNOWN"
   | "UNSUPPORTED_BY_PUBLIC_API"
-  | "NETWORK_ERROR";
+  | "NETWORK_ERROR"
+  | "DELIVERY_FAILED";
 
 const CODE_TO_EXIT: Record<ErrorCode, ExitCodeValue> = {
   INTERNAL_ERROR: ExitCode.INTERNAL_ERROR,
@@ -39,6 +41,7 @@ const CODE_TO_EXIT: Record<ErrorCode, ExitCodeValue> = {
   OUTCOME_UNKNOWN: ExitCode.OUTCOME_UNKNOWN,
   UNSUPPORTED_BY_PUBLIC_API: ExitCode.UNSUPPORTED_BY_PUBLIC_API,
   NETWORK_ERROR: ExitCode.NETWORK_ERROR,
+  DELIVERY_FAILED: ExitCode.DELIVERY_FAILED,
 };
 
 export class CliError extends Error {

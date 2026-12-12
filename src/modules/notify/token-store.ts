@@ -15,6 +15,7 @@ export interface NotifyTokenRecord {
   token: string;
   linearUserId: string;
   linearUserName: string;
+  orgId?: string;
   createdAt: string;
   expiresAt?: string;
 }

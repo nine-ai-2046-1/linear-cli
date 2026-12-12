@@ -10,9 +10,10 @@ export declare const ExitCode: {
     readonly OUTCOME_UNKNOWN: 8;
     readonly UNSUPPORTED_BY_PUBLIC_API: 9;
     readonly NETWORK_ERROR: 10;
+    readonly DELIVERY_FAILED: 11;
 };
 export type ExitCodeValue = (typeof ExitCode)[keyof typeof ExitCode];
-export type ErrorCode = "INTERNAL_ERROR" | "AUTH_REQUIRED" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_ERROR" | "AMBIGUOUS_RESOURCE" | "RATE_LIMITED" | "OUTCOME_UNKNOWN" | "UNSUPPORTED_BY_PUBLIC_API" | "NETWORK_ERROR";
+export type ErrorCode = "INTERNAL_ERROR" | "AUTH_REQUIRED" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_ERROR" | "AMBIGUOUS_RESOURCE" | "RATE_LIMITED" | "OUTCOME_UNKNOWN" | "UNSUPPORTED_BY_PUBLIC_API" | "NETWORK_ERROR" | "DELIVERY_FAILED";
 export declare class CliError extends Error {
     readonly code: ErrorCode;
     readonly exitCode: ExitCodeValue;
