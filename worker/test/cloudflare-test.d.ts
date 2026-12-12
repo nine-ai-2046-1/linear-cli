@@ -30,4 +30,10 @@ declare module "cloudflare:test" {
     enableNetConnect(host?: string | RegExp): void;
   }
   export const fetchMock: MockAgent;
+
+  /** Runs `callback` inside a Durable Object instance (pool-workers runtime helper). */
+  export function runInDurableObject<O extends object, R>(
+    stub: DurableObjectStub,
+    callback: (instance: O, state: DurableObjectState) => R | Promise<R>,
+  ): Promise<R>;
 }

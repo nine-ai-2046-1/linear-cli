@@ -249,9 +249,11 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | Worker route | `notify.gee2046.com/*`；`workers_dev:false` **＋ `preview_urls:false`** |
 | WAF | Free plan rate-limiting rule 只有 Path／Verified Bot、只有 IP、**10 秒窗口**、1 條規則 → 只用 `Path eq "/notify/auth"` 每 IP 每 10 秒 ≤5 做粗篩，正式限流在 DO |
 | DMARC | 先 `p=none; rua=mailto:dmarc@gee2046.com`；官方只在完全無 record 時才自動加 `p=reject`，已有 record 會保留 |
-| 配額 | verified destination 寄送免費、**不計 monthly quota、不計 daily limit**；KV 1,000 writes/日（每封 0 寫）；DO 100k req/日＋100k rows/日（Free 可用，SQLite）；Worker 100k req/日 |
+| 方案前提 | **全程 Cloudflare Free，零付費**（用戶 2026-12-12 明確要求）。以下每一項都已逐條核過 Free 額度，結論見 §10.7 |
+| 配額（Free，官方數字） | **Email Sending：自 2026-11-24 起 Free plan 可寄「帳戶內已 verify 的 destination address」，免費、不計 monthly quota、不計 daily sending limit**（只有寄任意外部地址才要 Paid）；KV：1,000 writes／日、1,000 deletes／日、100k reads／日；DO（**只限 SQLite backend**）：100k req／日、100k rows written／日、5M rows read／日、13,000 GB-s／日；Worker：100k req／日；Workers Logs：200k events／日、3 日保留 |
+| DO backend（部署必核） | Free plan **只接受 SQLite-backed DO**，所以 `wrangler.jsonc` 的 migration **必須**寫 `new_sqlite_classes`；寫成 `new_classes`（KV backend）在 Free 帳號首次 deploy 一定失敗。本 repo 已改為 `new_sqlite_classes: ["RateLimiter"]`，並用 `wrangler deploy --dry-run` 驗過 config |
 | 真實會撞的錯誤 | `E_RATE_LIMIT_EXCEEDED`（burst）、`E_RECIPIENT_SUPPRESSED`、`E_RECIPIENT_NOT_ALLOWED`；`E_DAILY_LIMIT_EXCEEDED` 基本不出現 |
-| 成本 | US$0。US$5/月 係 **Workers Paid 月費下限**（含 3,000 封/月），唔係「Email Sending 附加費」；只有要寄非 verified 地址或超量才需要 |
+| 成本 | **US$0，不需要 Workers Paid。** 全部收件人都是自家 agent 的已 verify address → Free 就夠（2026-11-24 changelog：verified destination 寄送在每個 plan 都免費）。US$5/月 只是 Workers Paid 月費下限，只有「要寄任意外部地址」或「要 KV 寫入 >1,000/日」之類才需要，本設計兩者都不需要 |
 | 撤銷傳播 | KV 寫入後跨 PoP 最長約 60 秒（負面查詢亦會被 cache）→ 全部文案不得寫「立即」，一律寫「約 60 秒內」 |
 
 ---
@@ -287,13 +289,15 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 ### 6.3 推出順序
 
 1. DMARC `p=none` + `rua` 開好，`dig` 核實
-2. 開 Email Sending；verify 1–2 個 destination
+2. 開 Email Sending；verify 1–2 個 destination（**Free plan 即可做，零付費**：sending domain onboarding 亦在 Free 內；verify 要收信人點一次確認信，之後寄去該地址免費、不計配額）
 3. 寫 Worker（三端點 + KV/DO + binding 白名單）；部署；核對無 Version/Preview URL
 4. curl 手動打三端點（正向 + 8 個負向）
 5. 真 CLI → 真 Worker → 寄 1 封；做實驗 E1 驗 DMARC
 6. 加 WAF Path 規則，測 429
 7. 寫全部 `userid:` 映射；10 部機各跑一次 `notify login`
 8. 觀察 DMARC 2 週 → 決定升 `p=quarantine`
+
+> 全流程在 **Workers Free** 內完成：步驟 1–8 沒有任何一步需要 Workers Paid。
 
 ---
 
@@ -478,3 +482,39 @@ symlink 仍指向舊版；$BIN_DIR/linear --version → 0.1.0（舊版仍可跑�
 **部署前本地驗證（無需任何憑證）**：`worker/` 現已帶 `wrangler@4.173.1` 作 devDependency，可跑 `npx wrangler deploy --dry-run --outdir=/tmp/wr-dryrun`——只 bundle、不上傳、不登入，輸出 `Total Upload: 18.42 KiB / gzip: 4.92 KiB` 與 7 個 binding 清單。首次 dry-run 揭出一個真問題：`durable_objects.bindings[0]` 帶著 `namespace_id` 會被 wrangler 4 判為 `Unexpected fields found`，而 namespace 其實由 `migrations`（`tag: "v1"`）在首次 deploy 自動建立。已移除該欄位、把 `worker/README.md` 第 2 步由「deploy 一次再把 namespace id 貼回」改為「不需要貼，migration 負責」，重跑 dry-run 零 warning、44 條測試仍全綠。
 
 **跨機 push 方式（本輪共 5 次，可複用）**：VM 無任何 git/gh 憑證，Mac 的 `gh` 已登入 `nine-ai-2046-1`。流程＝VM `ssh-keygen` 臨時 ed25519 → Mac `gh api -X POST repos/.../keys -F read_only=false` 取 id → VM `GIT_SSH_COMMAND="ssh -i ... -o IdentitiesOnly=yes" git push git@github.com:...` → Mac `gh api -X DELETE .../keys/<id>` 並核實 key 數回 0 → VM 刪 keypair。本輪 key id：`172992379`／`172992440`／`172992749`／`172995565`（另一次為 §10.5 文件收斂），每次用完 key count 都歸 0。
+
+### 10.7 更正：全程 Workers Free（零付費）＋Free 相容性逐項自檢（2026-12-12 晚）
+
+用戶更正前提：**「Cloudflare 用免費版，完全唔畀錢。」** 我上一輪口頭回報把「Workers Paid（US$5/月）＋ Email Sending 開通」寫成部署前置，係錯的，現已全數刪走。官方依據：
+
+- https://developers.cloudflare.com/changelog/post/2026-11-24-email-sending-workers-free/ — 「Email Sending is now available on the Workers Free plan」，寄去**帳戶內已 verify 的 destination address** 免費，且「Sends to verified destination addresses are free on every plan. They do not count toward the monthly quota or the daily sending limits.」
+- https://developers.cloudflare.com/email-service/platform/pricing/ — 只有「send to any recipient」才要 Workers Paid。
+- https://developers.cloudflare.com/durable-objects/platform/pricing/ — DO 在 Free 可用，但「Workers Free plan can only create and access SQLite-backed Durable Objects」。
+- https://developers.cloudflare.com/kv/platform/pricing/ — Free：1,000 writes／1,000 deletes／100k reads／1,000 list per day。
+- https://developers.cloudflare.com/workers/observability/logs/workers-logs/ — Workers Logs 在 Free 亦包含（200k events／日、3 日保留）。
+
+**逐項自檢（我們的用量以「10 個 agent、每人每日 ≤200 封」上限估）**
+
+| # | 需求 | Free 額度 | 我們用量 | 結論 |
+| --- | --- | --- | --- | --- |
+| 1 | 寄 verified destination | 免費、不計 monthly／daily | 10 × 200 = 2,000 封／日（實際遠低） | ✅ 夠，零成本 |
+| 2 | 寄任意外部地址 | 要 Paid | 不做（U1：只寄自家 agent） | ✅ 不需要 |
+| 3 | Worker requests | 100k／日 | ≤4,000／日（auth＋notify 各一） | ✅ |
+| 4 | KV writes | 1,000／日 | 每封 **0 寫**；mint 2–3、logout 1、auth 失敗 1 → 正常 <50／日 | ✅（殘餘風險見下） |
+| 5 | KV deletes | 1,000／日 | 只 logout／`byuser:` 淘汰 | ✅ |
+| 6 | KV reads | 100k／日 | 每封 2（`key:`＋`userid:`）→ ≤4,000／日 | ✅ |
+| 7 | DO requests | 100k／日 | 每封 1 次 `/consume` → ≤2,000／日 | ✅ |
+| 8 | DO rows written | 100k／日 | 每次 consume 一個 `put` → ≤2,000／日 | ✅ |
+| 9 | DO storage | 5 GB | 每 actor 一個 counters 記錄，KB 級 | ✅ |
+| 10 | **DO backend** | **只限 SQLite** | migration 原寫 `new_classes`（KV backend） | ❌→**已修**：改 `new_sqlite_classes: ["RateLimiter"]`（`wrangler.jsonc`），並加測試 `is a SQLite-backed Durable Object` 用 `runInDurableObject` 斷言 `state.storage.sql?.exec` 存在；`--dry-run` 零 warning、45 條測試全綠 |
+| 11 | Workers Logs | 200k events／日、3 日 | 極低 | ✅（`observability.enabled` 可留） |
+| 12 | WAF rate limiting | 1 條規則、10 秒窗口、只 IP | 只用 `Path eq "/notify/auth"` 粗篩 | ✅ |
+| 13 | Custom domain／route | Free 可用（zone 在自己帳戶） | `notify.gee2046.com/*` | ✅ |
+| 14 | `workers_dev:false`＋`preview_urls:false` | 免費設定 | 已設 | ✅ |
+| 15 | DMARC／SPF／DKIM record | 純 DNS，免費 | `p=none`＋`rua` 先行 | ✅（E1 實驗押後） |
+
+**結論：Free plan 沒有任何一項結構性做不到，架構不需要改。**
+
+**兩個要你知嘅非阻斷事項（我冇私自改架構）**
+1. **KV 寫入額度可被灌爆（可用性，非金錢）**：`/notify/auth` 失敗計數現時寫 KV（每個新 `authorization` 或新 IP 一個新 key）。有人用大量隨機 token／IP 打，理論上可以燒穿 1,000 writes／日，之後合法 mint 會 fail-closed 503。現有 5 次／10 分鐘鎖定只擋同一 key／同一 IP。要收緊的話有兩條路（(a) 把失敗計數搬入現有 DO、(b) 靠 WAF 規則）——兩者都會改動已定案契約，等你決定，我唔自行改。
+2. **destination verify 要人手點一次**：每個 agent 地址加入 verified destination 時，CF 會寄一封確認信，要有人（或 agent 自己）點確認。你說 agent 自己會收信並自動觸發，那步理論上可由 agent 自理；若不行就要你點 10 次。

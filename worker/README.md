@@ -40,12 +40,19 @@ Tests run against an in-memory Miniflare KV + the real RateLimiter Durable Objec
 
 ## Deployment prerequisites (fill placeholders in `wrangler.jsonc`)
 
-No secrets required: the Linear Bearer arrives per request.
+No secrets required: the Linear Bearer arrives per request. **Everything here runs on
+the Workers Free plan** — sending to verified destination addresses is free and does
+not count toward monthly or daily quotas (2026-11-24 changelog), so Workers Paid is
+not needed at any step.
 
 1. KV namespace: create one, paste its id into `kv_namespaces[0].id` (`<PLACEHOLDER_KV_NAMESPACE_ID>`).
 2. Durable Object: nothing to paste. The `RateLimiter` class is registered by the
-   `migrations` entry (`tag: "v1"`) on the first `wrangler deploy`; the binding
-   carries `class_name` only (wrangler 4 rejects a hand-written `namespace_id`).
+   `migrations` entry (`tag: "v1"`, `new_sqlite_classes`) on the first
+   `wrangler deploy`; the binding carries `class_name` only (wrangler 4 rejects a
+   hand-written `namespace_id`). **`new_sqlite_classes` is required**: the Workers
+   Free plan can only create SQLite-backed Durable Objects, so a `new_classes`
+   (KV backend) migration fails on a Free account. `worker/test/rate-limiter.test.ts`
+   asserts the object really is SQLite-backed.
    Validate the whole config with `npx wrangler deploy --dry-run` (no account, no
    upload).
 3. `send_email` binding `SEND_EMAIL`:

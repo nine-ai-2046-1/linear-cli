@@ -30,8 +30,11 @@
     ]
   },
 
+  // Workers Free plan only accepts SQLite-backed Durable Objects, so the class
+  // must be declared with new_sqlite_classes (new_classes = KV backend, which
+  // fails on a Free account).
   "migrations": [
-    { "tag": "v1", "new_classes": ["RateLimiter"] }
+    { "tag": "v1", "new_sqlite_classes": ["RateLimiter"] }
   ],
 
   // Platform-level destination allowlist (guard 6); code layer mirrors it.
