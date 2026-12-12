@@ -162,7 +162,7 @@ linear notify logout [--endpoint <url> | --all]
 | KV | `key:<sha256hex>` | `{linearUserId, linearUserName, orgId, createdAt, expiresAt, revoked}` | 90 日 |
 | KV | `userid:<uuid>` | `{email, displayName, orgId, updatedAt}` | 無 |
 | KV | `byuser:<uuid>` | `{activeKeyIds:[]}` | 無 |
-| DO | `rate:<keyId>` | `{day, dayCount, minute, minuteCount}` | 自動 |
+| DO | `rate:<linearUserId>` | `{day, dayCount, minute, minuteCount}` | 自動 |
 | D1（Phase 2） | `audit` | 每封一行 | 90–180 日 |
 
 **每封寄出零 KV 寫**（收件 email 由 caller 傳的 UUID 直接查）。KV Free 1,000 writes/日 只用於 mint 與映射維護。
@@ -187,7 +187,7 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 
 ## 4. 安全（定案）
 
-### 4.1 六條守衛
+### 4.1 九條守衛（1–6 來自 v1.0，7–9 為 v1.1 新增）
 
 1. 收件 email 永不接受 caller 輸入，只有 Linear user UUID；email 由 Worker 查 `userid:` 得出。
 2. recipient 必須同 org（token record 的 `orgId`）→ 跨 org 403。
