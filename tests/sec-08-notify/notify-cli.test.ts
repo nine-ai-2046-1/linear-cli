@@ -261,7 +261,7 @@ describe("Section 8 notify (email delivery through the notify service)", () => {
     expect(JSON.parse(res.stderr).error.details.notifyCode).toBe("recipient_not_verified");
   });
 
-  it("maps rate limiting to RATE_LIMITED with the retry hint", async () => {
+  it("maps rate limiting to RATE_LIMITED and exposes retryAfterMs to --json callers (F-1)", async () => {
     const { fetchImpl } = scriptedFetch((_call, index) =>
       index === 0
         ? AUTH_OK
@@ -277,7 +277,155 @@ describe("Section 8 notify (email delivery through the notify service)", () => {
     const res = await harness.exec(["notify", "email", "NIN-3", RECIPIENT, "--endpoint", ENDPOINT, "--json"]);
 
     expect(res.code).toBe(ExitCode.RATE_LIMITED);
-    expect(JSON.parse(res.stderr).error.code).toBe("RATE_LIMITED");
+    const payload = JSON.parse(res.stderr);
+    expect(payload.error.code).toBe("RATE_LIMITED");
+    // The agent must be able to read the wait time from the JSON, not from prose.
+    expect(payload.error.retryAfterMs).toBe(30000);
+    expect(payload.error.details.notifyCode).toBe("rate_limited");
+  });
+
+  it("shows the retry hint in human output too (F-1)", async () => {
+    const { fetchImpl } = scriptedFetch((_call, index) =>
+      index === 0
+        ? AUTH_OK
+        : {
+            status: 429,
+            headers: { "retry-after": "12" },
+            body: { ok: false, error: { code: "rate_limited", message: "slow down" } },
+          },
+    );
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "email", "NIN-3", RECIPIENT, "--endpoint", ENDPOINT]);
+
+    expect(res.code).toBe(ExitCode.RATE_LIMITED);
+    expect(res.stderr).toContain("Error [RATE_LIMITED]");
+    expect(res.stderr).toContain("Retry after: 12000ms");
+  });
+
+  it("treats a 409 replay acknowledgement as OUTCOME_UNKNOWN, not as success", async () => {
+    const { fetchImpl, calls } = scriptedFetch((_call, index) =>
+      index === 0
+        ? AUTH_OK
+        : { status: 409, body: { ok: false, error: { code: "replayed_request", message: "seen before" } } },
+    );
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "email", "NIN-10", RECIPIENT, "--endpoint", ENDPOINT, "--json"]);
+
+    expect(res.code).toBe(ExitCode.OUTCOME_UNKNOWN);
+    expect(calls).toHaveLength(2);
+    const payload = JSON.parse(res.stderr);
+    expect(payload.error.code).toBe("OUTCOME_UNKNOWN");
+    expect(payload.error.details.notifyCode).toBe("replayed_request");
+  });
+
+  it("backs off on 503 and succeeds once the service recovers", async () => {
+    let notifyCount = 0;
+    const { fetchImpl, calls } = scriptedFetch((call) => {
+      if (call.url.endsWith("/notify/auth")) {
+        return AUTH_OK;
+      }
+      notifyCount += 1;
+      return notifyCount <= 2
+        ? { status: 503, body: { ok: false, error: { code: "unavailable", message: "try later" } } }
+        : SEND_OK;
+    });
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "email", "NIN-11", RECIPIENT, "--endpoint", ENDPOINT, "--json"]);
+
+    expect(res.code).toBe(ExitCode.SUCCESS);
+    expect(notifyCount).toBe(3);
+    expect(calls).toHaveLength(4);
+    expect(JSON.parse(res.stdout).data.messageId).toBe("msg-1");
+  });
+
+  it("gives up with INTERNAL_ERROR when every 503 retry fails", async () => {
+    let notifyCount = 0;
+    const { fetchImpl } = scriptedFetch((call) => {
+      if (call.url.endsWith("/notify/auth")) {
+        return AUTH_OK;
+      }
+      notifyCount += 1;
+      return { status: 503, body: { ok: false, error: { code: "unavailable", message: "try later" } } };
+    });
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "email", "NIN-12", RECIPIENT, "--endpoint", ENDPOINT, "--json"]);
+
+    // One initial attempt plus the three configured backoff retries.
+    expect(notifyCount).toBe(4);
+    expect(res.code).toBe(ExitCode.INTERNAL_ERROR);
+    expect(JSON.parse(res.stderr).error.details.notifyCode).toBe("unavailable");
+  });
+
+  it("reports an unreachable service as NETWORK_ERROR", async () => {
+    const fetchImpl = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "email", "NIN-13", RECIPIENT, "--endpoint", ENDPOINT, "--json"]);
+
+    expect(res.code).toBe(ExitCode.NETWORK_ERROR);
+    expect(JSON.parse(res.stderr).error.code).toBe("NETWORK_ERROR");
+  });
+
+  it("tells the agent to re-authenticate with Linear when the exchange key is revoked", async () => {
+    const { fetchImpl } = scriptedFetch(() => ({
+      status: 401,
+      body: { ok: false, error: { code: "linear_key_revoked", message: "revoked" } },
+    }));
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "login", "--endpoint", ENDPOINT, "--force", "--json"]);
+
+    expect(res.code).toBe(ExitCode.AUTH_REQUIRED);
+    const payload = JSON.parse(res.stderr);
+    expect(payload.error.details.notifyCode).toBe("linear_key_revoked");
+    expect(payload.error.message).toContain("linear auth login");
+  });
+
+  it("reports an unregistered sender as FORBIDDEN without minting a token", async () => {
+    const { fetchImpl, calls } = scriptedFetch(() => ({
+      status: 403,
+      body: { ok: false, error: { code: "not_registered", message: "no mailbox" } },
+    }));
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "login", "--endpoint", ENDPOINT, "--force", "--json"]);
+
+    expect(res.code).toBe(ExitCode.FORBIDDEN);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(res.stderr).error.details.notifyCode).toBe("not_registered");
+    // No token may be persisted when the exchange was refused.
+    const tokens = fs.existsSync(tokenFilePath())
+      ? JSON.parse(fs.readFileSync(tokenFilePath(), "utf8")).tokens
+      : {};
+    expect(tokens).toEqual({});
+  });
+
+  it("reports a suppressed recipient as DELIVERY_FAILED and refuses to pretend it sent", async () => {
+    const { fetchImpl } = scriptedFetch((_call, index) =>
+      index === 0
+        ? AUTH_OK
+        : { status: 502, body: { ok: false, error: { code: "recipient_suppressed", message: "bounced" } } },
+    );
+    const harness = await createAuthenticatedTestHarness({}, { fetchImpl });
+    cleanups.push(harness.cleanup);
+
+    const res = await harness.exec(["notify", "email", "NIN-14", RECIPIENT, "--endpoint", ENDPOINT, "--json"]);
+
+    expect(res.code).toBe(ExitCode.DELIVERY_FAILED);
+    expect(JSON.parse(res.stderr).error.details.notifyCode).toBe("recipient_suppressed");
   });
 
   it("rejects malformed targets before any network call (header-injection guard)", async () => {

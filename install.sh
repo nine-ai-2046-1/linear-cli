@@ -159,18 +159,24 @@ printf 'linear-cli installer: building\n'
 ( cd "$src" && npm prune --omit=dev --no-audit --no-fund >/dev/null )
 
 target="$LIB_BASE/${REF:0:12}"
-if [ -d "$target" ]; then
-  rm -rf "$stage/previous"
-  mv "$target" "$stage/previous"
+
+# --- verify, then swap ----------------------------------------------------------------------
+#
+# The staged build must answer `--version` BEFORE $BIN_DIR/linear is repointed, and the previous
+# version is restored if it does not. install-swap.sh owns that ordering so it can be tested.
+# It is copied into the (immovable) staging dir first, because the source tree itself is moved.
+
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/scripts/install-swap.sh" ]; then
+  swap_candidate="$SCRIPT_DIR/scripts/install-swap.sh"
+else
+  swap_candidate="$src/scripts/install-swap.sh"
 fi
-mv "$src" "$target"
-chmod +x "$target/dist/bin/linear.js"
+[ -f "$swap_candidate" ] || error 'install-swap.sh is missing from the source tree' 6
+cp "$swap_candidate" "$stage/install-swap.sh"
 
-ln -sfn "$target/dist/bin/linear.js" "$BIN_DIR/linear"
+version="$(bash "$stage/install-swap.sh" --stage "$stage" --src "$src" --target "$target" --bin-dir "$BIN_DIR")" || \
+  error 'installed CLI failed to run; previous version left in place' 7
 
-# --- verify ---------------------------------------------------------------------------------
-
-version="$(node "$target/dist/bin/linear.js" --version)" || error 'installed CLI failed to run' 7
 printf 'linear-cli installer: installed %s (%s, %s)\n' "$version" "${REF:0:12}" "$source_type"
 printf '  binary : %s -> %s\n' "$BIN_DIR/linear" "$target/dist/bin/linear.js"
 printf '  version: %s\n' "$version"

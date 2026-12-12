@@ -136,6 +136,11 @@ export class OutputWriter {
     error(err) {
         const safeMessage = redactString(err.message, this.extraSecrets);
         const safeDetails = err.details ? redactValue(err.details, this.extraSecrets) : undefined;
+        // A rate-limited caller must be able to learn how long to wait without parsing prose:
+        // agents branch on `error.retryAfterMs` in --json mode, humans read the second line.
+        const retryAfterMs = typeof err.retryAfterMs === "number" && Number.isFinite(err.retryAfterMs) && err.retryAfterMs >= 0
+            ? Math.round(err.retryAfterMs)
+            : undefined;
         if (this.jsonMode) {
             const payload = {
                 ok: false,
@@ -143,6 +148,7 @@ export class OutputWriter {
                     code: err.code,
                     exitCode: err.exitCode,
                     message: safeMessage,
+                    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
                     ...(safeDetails ? { details: safeDetails } : {}),
                 },
             };
@@ -150,6 +156,10 @@ export class OutputWriter {
             return;
         }
         this.stderr.write(`Error [${err.code}]: ${safeMessage}\n`);
+        if (retryAfterMs !== undefined) {
+            const seconds = Math.ceil(retryAfterMs / 1000);
+            this.stderr.write(`Retry after: ${retryAfterMs}ms (~${seconds}s)\n`);
+        }
     }
 }
 //# sourceMappingURL=output.js.map

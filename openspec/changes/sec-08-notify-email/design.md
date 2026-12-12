@@ -156,7 +156,9 @@ linear notify logout [--endpoint <url> | --all]
 - 上游 fetch `redirect: "manual"`，遇 3xx 一律中止，Bearer 不外送（CLI 側同步，F-3）。
 - 收件 email：`userid:` record 精確命中後再做 RFC5322 基本格式檢查；**不用 suffix 白名單**（與 binding 精確清單一致）。
 
-**`POST /notify/logout`** — Bearer → `key:<hash>.revoked = true`，移出 `byuser:` → 200。CLI 先打這個，成功才刪本地（現時 code 失敗都刪 → F-5 ＋ D-1 二選一）；打不到就明確警告。
+**`POST /notify/logout`** — Bearer → `key:<hash>.revoked = true`，移出 `byuser:` → 200。
+
+CLI 側語義（**已定案 2026-12-12，D-1 採「改文件」**）：先打這個，但撤銷屬 **best-effort**——**無論撤銷成功與否，本地 token 都會刪除**（理由：離線／服務不可達時也要能清掉本機機密，否則等於要求先上網才准清 token）。撤銷打不到就回 `warning`（明確講 token 在過期前仍然有效、提醒重試 `linear notify logout`），**不得靜默**。所以文件與 code 現在一致：**撤銷嘗試 → 本地必刪 → 失敗則警告**。
 
 ### 3.3 存儲
 
@@ -299,11 +301,11 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 
 | # | 問題 | 修法 | 級別 |
 | --- | --- | --- | --- |
-| F-1 | 429 收了 `retryAfterMs`（client.ts:260）但 `OutputWriter.error`（output.ts:194–201）唔輸出 → agent 用 `--json` 讀唔到要等幾耐 | JSON／human 都輸出 `retryAfterMs` | **P0** |
-| F-2 | install.sh 先 `ln -sfn`（169）後 `--version`（173），失敗會壞鏈；舊版被 trap（109）清走 | staging 自檢通過才切鏈；失敗回復 `previous` | P1 |
-| F-3 | 409 replay／503 退避／`NETWORK_ERROR`／`/notify/auth` 401 `linear_key_revoked`／403 `not_registered`／502 `recipient_suppressed` 全部無測試 | 逐條補 test | P1 |
-| F-4 | `LINEAR_NOTIFY_ENDPOINT` 兜底、`LINEAR_NOTIFY_TOKEN_FILE` 覆寫、dir 0700 無測試斷言 | 補 test | P2 |
-| F-5 | logout 撤銷失敗仍然刪本地 token（commands.ts:440），與 §3.2「成功才刪」矛盾 | 二選一：改 code（只在 `revoked===true` 才刪）或改文件（見 D-1） | P1 |
+| F-1 | 429 收了 `retryAfterMs`（client.ts:260）但 `OutputWriter.error`（output.ts:194–201）唔輸出 → agent 用 `--json` 讀唔到要等幾耐 | JSON／human 都輸出 `retryAfterMs` | ~~P0~~ **已修（§10.6）** |
+| F-2 | install.sh 先 `ln -sfn`（169）後 `--version`（173），失敗會壞鏈；舊版被 trap（109）清走 | staging 自檢通過才切鏈；失敗回復 `previous`（拆出 `scripts/install-swap.sh` 令次序可測） | ~~P1~~ **已修（§10.6）** |
+| F-3 | 409 replay／503 退避／`NETWORK_ERROR`／`/notify/auth` 401 `linear_key_revoked`／403 `not_registered`／502 `recipient_suppressed` 全部無測試 | 逐條補 test | ~~P1~~ **已補（6 條全綠）** |
+| F-4 | `LINEAR_NOTIFY_ENDPOINT` 兜底、`LINEAR_NOTIFY_TOKEN_FILE` 覆寫、dir 0700 無測試斷言 | 補 test | P2（未做） |
+| F-5 | logout 撤銷失敗仍然刪本地 token（commands.ts:440），與 §3.2「成功才刪」矛盾 | **已決（D-1 改文件）**：保留 code 行為（離線亦要能清機密），§3.2 措辭已改為「撤銷 best-effort、本地必刪、失敗必警告」 | ~~P1~~ **已結** |
 
 > 已核實一致（唔使改）：子命令與參數次序、target/recipient 驗證、token 檔路徑／0600／dir 0700／tmp+rename、endpoint 優先次序、`token_revoked` 不重換、逾時 `OUTCOME_UNKNOWN`、exit code 全表（含 `DELIVERY_FAILED=11`、`AMBIGUOUS_RESOURCE=6` 不動）、`--dry-run --json`；`tsc --noEmit` 乾淨、`vitest` 16/16 綠。
 
@@ -319,8 +321,8 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 - [ ] Linear key 被 revoke → exit 2，訊息講「key 已失效，請 `linear auth login`」（**補 test**，F-3）
 - [ ] 收件地址未 verify → exit 11（`DELIVERY_FAILED`）✓
 - [ ] 寄送逾時 → exit 8（`OUTCOME_UNKNOWN`），訊息提示「可能已寄出」✓
-- [ ] 429 → exit 7，`--json` 內有 `retryAfterMs`（**F-1 修完才算過**）
-- [ ] `linear --version` 經 install.sh 安裝後可執行；升級失敗後舊版仍可執行（**F-2**）
+- [x] 429 → exit 7，`--json` 內有 `retryAfterMs`（F-1 已修，test 覆蓋 30000ms 同 human 行）
+- [x] `linear --version` 經 install.sh 安裝後可執行；升級失敗後舊版仍可執行（F-2 已修，`tests/sec-08-notify/install-swap.test.ts` 3 條覆蓋）
 
 **Worker／部署後才驗（非 CLI 單元測試可覆蓋）**
 
@@ -399,7 +401,8 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 ### 10.3 契約對代碼審核：1 條 P0、4 條待辦
 
 - **P0**：429 的 `retryAfterMs` 收到但冇輸出 → agent 讀唔到要等幾耐（F-1）。
-- P1：install.sh 先切鏈後自檢（F-2）；6 條錯誤路徑無測試（F-3）；logout 失敗仍刪本地（F-5，二選一）。
+- P1：install.sh 先切鏈後自檢（F-2）；6 條錯誤路徑無測試（F-3）；logout 失敗仍刪本地（F-5）。
+- **2026-12-12 開工後**：F-1／F-2／F-3 已修並補齊測試；F-5 按 D-1 改文件措辭（保留 code 行為），全部見 §10.6。
 - 主幹（參數、驗證、token 檔權限、重試語義、exit code 全表）**逐條一致**，`tsc` 乾淨、16 個 test 全綠。
 
 ### 10.4 v1.0 → v1.1 改動清單
