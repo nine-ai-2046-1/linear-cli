@@ -441,7 +441,7 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | sha | 內容 |
 | --- | --- |
 | `6084237` | `fix(notify)`：F-1 `retryAfterMs` 輸出、F-2 install 次序（拆 `scripts/install-swap.sh`）、F-5 文件對齊；補 9 條 CLI 測試 |
-| `（本節所在 commit）` | `feat(notify)`：`worker/` 三端點 + KV/DO/Email，44 條 worker 測試；`package.json` 加 `test:worker`；本節文件 |
+| `f9792f4` | `feat(notify)`：`worker/` 三端點 + KV/DO/Email，44 條 worker 測試；`package.json` 加 `test:worker`；本節文件 |
 
 **F-1（P0）已修**：`OutputWriter.error` 兩條路都輸出——`--json` 的 `error.retryAfterMs`（毫秒整數）＋ human 的 `Retry after: 30000ms (~30s)`。測試：JSON 斷言 `30000`、human 斷言 `Retry after: 12000ms`。
 
