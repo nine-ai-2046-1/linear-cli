@@ -12,12 +12,14 @@
 | `audits/round-2-understanding.md` | 第二輪①：外部視角判斷「原話 vs 理解」是否同一件事（結論：0 條「兩件事」、7 條「偏了一點」） |
 | `audits/round-2-security.md` | 第二輪②：安全 delta 覆核，逐條核第一輪 P0／P1 是否機制上封閉＋平台事實核實（附官方 URL） |
 | `audits/round-2-contract-code.md` | 第二輪③：定案契約 vs 已實作 CLI 逐項對比（file:line），列 F-1…F-5 待修 |
+| `../../worker/` | Worker 實作（三端點 + KV/DO/Email）＋44 條單元測試；`wrangler.jsonc` 全佔位符，**未部署** |
 
 ## 實作狀態
 
-- CLI：`feat/notify-email`（`95a3990` → `2b60fe6` → `c5c25f8`），`tests/sec-08-notify/` 16 個 test 全綠；有 5 項待修（見 `design.md` §6.4）。**未開工修**（等用戶一句「開工」）。
-- Worker：未寫。
-- Cloudflare 側：未配置。
+- CLI：`feat/notify-email`（`95a3990` → `2b60fe6` → `c5c25f8` → `6084237`），F-1／F-2／F-3／F-5 已修（見 `design.md` §6.4、§10.6）；餘 F-4（P2）。
+- Worker：已寫（`worker/`），`npm run test:worker` 44 條全綠；**未部署**。
+- Cloudflare 側：未配置（`wrangler.jsonc` 內全部 `<PLACEHOLDER_*>`）。
+- CLI 測試：`npm test` 54 條全綠；`npm run typecheck` 乾淨。
 
 ## 讀的順序
 

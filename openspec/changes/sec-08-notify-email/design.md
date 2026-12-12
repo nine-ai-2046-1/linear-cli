@@ -264,8 +264,8 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
 ```
 
-- 解析 ref → 40 字元 commit → 下載 archive → 路徑安全檢查 → staging build → `npm prune --omit=dev` → **定案要求：staging 內先跑 `--version` 自檢通過，才切 symlink；失敗回復舊版**。
-- 現時 code 次序相反（先 `ln -sfn` 才自檢，舊版又被 EXIT trap 清走）→ 升級失敗會壞鏈且無回退，列 **F-2**。
+- 解析 ref → 40 字元 commit → 下載 archive → 路徑安全檢查 → staging build → `npm prune --omit=dev` → **`scripts/install-swap.sh`：staging 內先跑 `--version`，成功才切 symlink；失敗回復 `previous` 並保留原 symlink**（F-2 已修）。
+- 次序由獨立腳本擁有（唔再塞在 install.sh 中間），所以可以單獨測：`tests/sec-08-notify/install-swap.test.ts`。
 - 安裝目錄 `${XDG_DATA_HOME:-~/.local/share}/linear-cli/<sha12>/`，`~/.local/bin/linear` 是 symlink。
 - Node 20.19+、`npm`、`curl`、`tar`；無 sudo、不寫 `$HOME` 以外。
 - 在 clone 內跑 `bash ./install.sh` = build 工作區（開發路徑）。
@@ -281,8 +281,8 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | push 分支 | **已完成**：`origin/feat/notify-email` = `c5c25f8`（與本地一致；v1.0 寫「未 push、VM 無憑證」已過時） |
 | 定案文件 + 兩輪審核紀錄入 repo | `openspec/changes/sec-08-notify-email/`（本輪） |
 | PR | 唔開（U12：只開 branch，不合併） |
-| CLI 5 項待修 | F-1…F-5（§6.4） |
-| Worker 實作 + 部署 | 未開始 |
+| CLI 5 項待修 | F-1／F-2／F-3／F-5 已結，F-4（P2）未完（§6.4、§10.6） |
+| Worker 實作 | 已寫、未部署（§10.6） |
 
 ### 6.3 推出順序
 
@@ -326,13 +326,13 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 
 **Worker／部署後才驗（非 CLI 單元測試可覆蓋）**
 
-- [ ] 收到信的 Subject / Body 只有 ID，無其他文字；有 `X-Linear-Notify-Sender`
+- [x] 收到信的 Subject / Body 只有 ID，無其他文字；有 `X-Linear-Notify-Sender`（worker 單元測試已覆蓋；真機 header 仍待部署後驗）
 - [ ] 原始 header：`spf=pass`、`dkim=pass`、`dmarc=pass`
 - [ ] `notify logout` 後，另一 PoP 重放同一 token → 約 60 秒內 exit 2（不得寫「立即」）
 - [ ] `curl notify.gee2046.com` 的 workers.dev／preview URL 全部 404
-- [ ] `GET /notify` → 405；無 CORS 標頭；非 `application/json` → 415/400
-- [ ] A 的 token + 跨 org 的 recipient UUID → exit 3（`not_registered`），零郵件（**同 org 的 B 則預期 200，屬設計**）
-- [ ] 同一個人開 3 張 token 輪流寄，第 201 封即 429（按人計數，唔可以 3×200）
+- [x] `GET /notify` → 405；無 CORS 標頭；非 `application/json` → 415（worker 單元測試已覆蓋）
+- [x] A 的 token + 跨 org 的 recipient UUID → `not_registered` 403、零郵件（worker 單元測試）；CLI 側 exit 3 已有測試。（同 org 的 B 預期 200，屬設計）
+- [x] 同一個人開 3 張 token 輪流寄，共用同一個桶（worker 單元測試：多 token 不重置額度；日限 200 由 DO 直驅驗證）
 
 ---
 
@@ -432,4 +432,45 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | §10.1 補「2026-12-12 後續」：A6／A2／A10 升為用戶確認 | §10.1 |
 | `understanding-alignment.md`：A2／A6／A10 三條加「已確認」標註，並新增 §D「用戶原話確認」 | 另一檔 |
 
-**本輪只改文件：無 code 改動、無 Worker、無部署（用戶未講「開工」）。**
+**v1.1a 那一輪只改文件：無 code 改動、無 Worker、無部署（當時用戶未講「開工」）。**
+
+### 10.6 開工（2026-12-12 晚，用戶講「開工」之後）
+
+**Commits（分支 `feat/notify-email`）**
+
+| sha | 內容 |
+| --- | --- |
+| `6084237` | `fix(notify)`：F-1 `retryAfterMs` 輸出、F-2 install 次序（拆 `scripts/install-swap.sh`）、F-5 文件對齊；補 9 條 CLI 測試 |
+| `（本節所在 commit）` | `feat(notify)`：`worker/` 三端點 + KV/DO/Email，44 條 worker 測試；`package.json` 加 `test:worker`；本節文件 |
+
+**F-1（P0）已修**：`OutputWriter.error` 兩條路都輸出——`--json` 的 `error.retryAfterMs`（毫秒整數）＋ human 的 `Retry after: 30000ms (~30s)`。測試：JSON 斷言 `30000`、human 斷言 `Retry after: 12000ms`。
+
+**F-2 已修**：抽出 `scripts/install-swap.sh`，次序＝「舊版移入 previous → 新樹就位 → `--version` 自檢 → 成功才切 symlink；失敗刪新樹、還原 previous、symlink 一指不動」。`install.sh` 只負責把 helper 複製入 staging 再呼叫（因為 `$src` 本身會被移走）。三條測試（成功切鏈／自檢失敗回滾／缺 `dist/bin/linear.js` 早退）＋真實手動驗證一次：
+
+```
+$ LINEAR_CLI_NODE=<fail-node> bash ./install.sh      # 自檢必然失敗
+linear-cli installer: staged build failed to run; previous install left untouched
+linear-cli installer: installed CLI failed to run; previous version left in place
+installer_exit_code=7
+symlink 仍指向舊版；$BIN_DIR/linear --version → 0.1.0（舊版仍可跑）
+```
+
+**F-5（D-1）已結**：保留 code 行為（撤銷 best-effort、本地必刪、失敗必警告），改文件措辭——見 §3.2 logout 段。
+
+**F-3 已補 6 條**：409 replay→exit 8；503 退避後成功／全 503→exit 1；`NETWORK_ERROR`→exit 10；`/notify/auth` 401 `linear_key_revoked`→exit 2 且訊息含 `linear auth login`；403 `not_registered`→exit 3 且零 token 落盤；502 `recipient_suppressed`→exit 11。
+
+**Worker 已寫、未部署**（`worker/`）：
+
+| 檔案 | 作用 |
+| --- | --- |
+| `src/index.ts` | router：只收 POST（其他 405）、只收 `application/json`（否則 415）、零 CORS、未知路徑 404 |
+| `src/auth.ts` | `/notify/auth`：硬碼 viewer query、`redirect:"manual"`、org allowlist、`userid:` 登記檢查、mint 32 bytes、`key:`／`byuser:`（上限 3）、失敗鎖定 5 次/10 分鐘、401/403/429 統一 `authentication failed` + 250ms |
+| `src/notify.ts` | `/notify`、`/notify/logout`：hash 查 `key:`、`invalid_token`／`token_revoked` 分碼、channel／target／recipient 重驗、`userid:` 取地址、同 org、binding 白名單鏡像、按人限流、`E_*` 六種映射、`X-Linear-Notify-Sender`／`X-Linear-Notify-Key` |
+| `src/rate-limiter.ts` | DO `RateLimiter`：一 actor = 一 `linearUserId`，200/日、20/分，UTC 邊界 |
+| `src/http.ts`／`env.ts`／`bindings.ts` | envelope、regex/正規化、sha256hex、型別；`bindings.ts` 是**測試專用** env override 接駁位（無 override 時原樣返回，生產零影響） |
+| `wrangler.jsonc` | `workers_dev:false`、`preview_urls:false`、KV/DO/`send_email` 全部 `<PLACEHOLDER_*>`、無 `account_id`／zone id／真 id |
+| `test/` | 5 檔 44 條：全流程、跨 org、未登記、`user_not_mapped`、token 分碼、bad target、channel、429+`Retry-After`、auth 鎖定、405、415、KV 例外 fail-closed、六個 `E_*`、Subject/Body 只有 ID、兩個 header、按人共桶 |
+
+**我在 merge 前自己捉到並修的一條**：`authfail:` 的 KV key 原本直接用 `authorization` 原文（等於把 Linear key 寫入 key 名，KV 可見、TTL 10 分鐘），已改為 `authfail:key:<sha256hex(authorization)>`，並加測試斷言「key 名不含原文、且等於 hash」。
+
+**本輪未做**：F-4（P2）、任何部署（無 wrangler 憑證、亦未經用戶確認）、E1 DMARC 實驗。
