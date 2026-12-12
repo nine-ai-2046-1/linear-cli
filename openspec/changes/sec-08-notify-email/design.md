@@ -1,13 +1,13 @@
-# Linear Notify（email channel）— 最終定案 v1.1
+# Linear Notify（email channel）— 最終定案 v1.1a
 
 | 項目 | 內容 |
 | --- | --- |
 | 文件性質 | **定案（Decision of record）**。取代 v0.1 / v0.2 的決策與契約部分；v0.2 與 `audit-report.md` 只作背景與證據 |
-| 版本 | v1.1（2026-12-12，第二輪三方審核後）。v1.0 → v1.1 的每一處改動見 §10.4 |
+| 版本 | **v1.1a**（2026-12-12：第二輪三方審核後 + 三條原待確認前提獲用戶當面確認）。v1.0 → v1.1 見 §10.4；v1.1 → v1.1a 見 §10.5 |
 | 範圍 | `linear notify`（email 通道）：CLI 子命令 + Cloudflare Worker + Email Sending |
-| 現狀 | CLI 已實作（`95a3990` v0.1 → `2b60fe6` v0.2 → `c5c25f8` install.sh），分支 `feat/notify-email` **已 push 到 origin**（`origin/feat/notify-email` HEAD = `c5c25f8`）；Worker **未寫**；Cloudflare 側 **未配置**；CLI 有 5 項待修（§6.4 F-1…F-5） |
+| 現狀 | CLI 已實作（`95a3990` v0.1 → `2b60fe6` v0.2 → `c5c25f8` install.sh），分支 `feat/notify-email` **已 push 到 origin**（`origin/feat/notify-email` **已含本文件 v1.1a**；前一版為 `929d011`）；Worker **未寫**；Cloudflare 側 **未配置**；CLI 有 5 項待修（§6.4 F-1…F-5） |
 | 已確認的前提 | 10 個 agent、各自一個 Linear 帳號與自己的 API key；收件端每個 agent 有自己的讀信機制 |
-| 前提中**未被原話支持**、待用戶一句話確認 | ①一部機只跑一個 agent（見 §9-1）②CLI 直接收 UUID 而非 username（§9-2）③「睇到新 email」是程式讀取而人手不介入（§9-3） |
+| 已確認的前提（**用戶 2026-12-12 確認**） | ①**一部機一個 agent**（U16）②**CLI 第二個參數只收 Linear member ID（UUID），永不收 username／nickname**（U17）③**收信端由 agent 自己自動接收並自動觸發**，其機制不屬本設計範圍（U18） |
 
 ---
 
@@ -37,7 +37,10 @@ Agent 用自己的 Linear key 換一個低權限 notify token；跑 `linear noti
 | U12 | 用現有 `linear-cli` repo 開 branch | 「用翻而家現有嗰個 linear…照開個 branch 擺上去」 | 分支 `feat/notify-email`，不合併不發佈 | §6.2 |
 | U13 | **收件人由呼叫方每次指定，不綁死在 token** | 「佢直接咧就畀一個 Linear 嘅 user ID 畀出去」＋「佢自己識得喺 member list 揾 ID 做 receiver」 | 10 個 agent 互相通知係**需求**：任何 agent 都要可以寄給任何同事。第一輪 P0-1 建議「mint 時把收件人寫死」會令每張 token 只可寄自己，功能歸零，**故不採**。改為：同 org 邊界（跨 org 403）＋按人限流＋寄件人標頭（§3.4）＋audit。殘餘風險明文接受 | §3.2、§3.4、§4.3.1 |
 | U14 | 撤銷後由 agent 自己一步恢復 | 「方案 B 個 agent 自己用 command line…唔需要我或者咁煩嘅方法」 | `token_revoked` 不自動復活（安全），但 CLI 必須直接印出可執行指令 `linear notify login`：agent 自己一步搞定，不需要人手派 secret、不需要你介入 | §3.1 重試表、§3.2 |
-| U15 | 收信端「agent 自己有個機制」的界線 | 「每個 agent 會自己有個機制會睇到個新嘅 Email」 | 首版只保證「準確寄到」，不建 reader／digest／IMAP；但**通道是否真的觸發得到 agent** 屬前提，需一句話確認（§9-3） | §1、§8、§9 |
+| U15 | 收信端「agent 自己有個機制」的界線 | 「每個 agent 會自己有個機制會睇到個新嘅 Email」 | 首版只保證「準確寄到」，不建 reader／digest／IMAP；「通道是否觸發得到 agent」原為待確認前提，**已由 U18 結案** | §1、§8 |
+| U16 | **一部機一個 agent**（2026-12-12 用戶確認） | 「Agent 一定係一人一部機嘅啦」 | A6 由「我的推論」升為「用戶確認」：`0600` 憑證隔離成立，不需 per-agent OS user；工作機上不假設會有兩個 agent 共用同一個 token 目錄 | §2、§4.2、§4.3 |
+| U17 | **CLI 第二個參數只收 Linear member ID（UUID），永不收 username／nickname**（2026-12-12 用戶確認） | 「一定係 send Linear 做 member ID 嘅啦，唔會再會有舊時嘅所謂咩 user name 或者係一啲普通 Nickname 嗰啲嘅啦」（另：agent 自己用 linear CLI 取最新 member list，list 上有 nickname 同 unique member ID，由 agent 自己判斷邊個 member 再取 ID） | A2 + A3 結案：CLI 收 UUID 的設計成立；member list→ID 的智能判斷留在 agent 側，CLI 不做 name 解析、不做 mapping 服務 | §3.1 |
+| U18 | **收信端＝agent 自己自動接收並自動觸發**，機制不屬本設計範圍（2026-12-12 用戶確認） | 「agent 收信係自己有條路自己自動收嘅，我唔知佢點做，但佢自己收到啦，你唔好理佢啦…佢會自動觸發一啲事」 | A10 結案：不做 reader／digest／IMAP，也不需再問「人看到抑或 agent 被觸發」；本設計只負責「準確寄到」，觸發由 agent 自身負責 | §1、§8 |
 
 ---
 
@@ -77,7 +80,7 @@ linear notify logout [--endpoint <url> | --all]
 
 **`target`**：issue identifier（`^[A-Za-z][A-Za-z0-9]*-\d+$` → 大寫）或 project UUID（→ 小寫）；≤64 字元；拒 `\r\n\t`；其他一律 `VALIDATION_ERROR`。
 
-**`linearUserId`**：必須 UUID（大小寫不敏感 → 小寫）；非 UUID → `VALIDATION_ERROR`，訊息指示用 `linear team members <team> --json`。**不提供 username fallback。**
+**`linearUserId`**：必須 UUID（大小寫不敏感 → 小寫）；非 UUID → `VALIDATION_ERROR`，訊息指示用 `linear team members <team> --json`。**不提供 username fallback**、**永不接受 username／nickname 作為收件人**（U2、U17，用戶 2026-12-12 確認）。
 
 **token 儲存**：`${XDG_CONFIG_HOME:-~/.config}/linear-cli/notify.json`（0600、dir 0700、tmp+rename），schema `{version:1, tokens:{<endpoint>:{token,linearUserId,linearUserName,orgId?,createdAt,expiresAt?}}}`；`LINEAR_NOTIFY_TOKEN_FILE` 可覆寫。
 
@@ -211,7 +214,7 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | exchange 變 key 驗證 oracle | allowlist + 失敗計數鎖定 + 回應外觀統一 | 中低（接受） |
 | 撤銷無效 | `token_revoked` 獨立 + CLI 不自動重換 + `byuser:` | 低 |
 | 重複寄送 | 逾時歸 `OUTCOME_UNKNOWN`；`requestId` 去重列 Later | 低 |
-| 同機多 agent 共用 key | 按 U6「一部機一個 agent」排除；**此前提未被原話完全支持（§9-1）** | 低；若同機則升為中高，需 per-agent token 目錄 |
+| 同機多 agent 共用 key | 按 U16（用戶 2026-12-12 確認「一人一部機」）**不成立**：一部機只跑一個 agent，憑證按機隔離 | 無（前提已確認） |
 
 ### 4.3 明確接受的風險（用戶決定）
 
@@ -336,7 +339,7 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | 項目 | 決定 |
 | --- | --- |
 | Linear webhook（push 模型） | Later，非首版 |
-| 收信 reader / digest / IMAP | 不做（agent 自有機制；**前提待確認 §9-3**） |
+| 收信 reader / digest / IMAP | 不做（U18：用戶 2026-12-12 確認 agent 自己自動接收並自動觸發，機制不屬本設計範圍） |
 | team 級 allowlist、recipient 限同 team | 不做（§4.3） |
 | 方案 C（管理機派 secret） | 不做，只留文字記錄 |
 | `requestId` 去重、per-(recipient,target) 5 分鐘去重 | Later |
@@ -347,15 +350,17 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 
 ---
 
-## 9. 仍未決（五項，全部係「一句話可答」）
+## 9. 前提確認（**2026-12-12 已結三項**；餘兩項屬部署前資料／技術核實）
 
-| # | 未決 | 唔答會點 | 我現在的預設 |
+> 本節原本是「五項一句話可答的未決」。第 1–3 項已由用戶當面確認（U16／U17／U18），**不再是未決、不再是假設**；現只留 4–5 兩項作為部署前要備的資料與要跑的核實，不阻擋開工。
+
+| # | 項目 | 狀態 | 落點 |
 | --- | --- | --- | --- |
-| 1 | **一部機是否只跑一個 agent？**（原話只講「唔同機、唔共用一部」） | 若一部機跑兩個 agent，`0600` 憑證隔離失效，要改 per-agent token 目錄（`LINEAR_NOTIFY_TOKEN_FILE` 已在）或 per-agent OS user | 當一部機一個 agent（U6），隔離靠機器 |
-| 2 | **CLI 第二個參數收 UUID，抑或收 username、內部 mapping？** | 若原意只係「內部 mapping 用 ID」，則呼叫方每次要多做一步查詢，介面做多餘 | 收 UUID（U2、U3），無 username fallback |
-| 3 | **「agent 自己有個機制睇到新 email」係程式主動讀，定人／手機通知？** | 若係後者，通道觸發唔到 agent，成條通道價值要重估 | 當「準確寄到＝通道有效」（U10、U15） |
-| 4 | **實際地址**：sender `notify@gee2046.com`；各 agent 收件地址清單 | 無法填 binding 白名單、無法 verify destination | sender 用 `notify@`；清單待你提供 |
-| 5 | **Linear `viewer { organization { id urlKey } }` 欄位存在性** | 若欄位名不符，exchange 的 org allowlist 寫唔到 | 上線前用 introspection 核一次（唔靠文件） |
+| 1 | 一部機是否只跑一個 agent | ✅ **已結（用戶 2026-12-12 確認）**：「Agent 一定係一人一部機嘅啦」→ 一機一 agent，`0600` 隔離成立，不做 per-agent OS user | U16、§2、§4.2 |
+| 2 | CLI 第二個參數收 UUID 抑或 username／mapping | ✅ **已結（用戶 2026-12-12 確認）**：「一定係 send Linear 做 member ID 嘅啦，唔會再會有舊時嘅所謂咩 user name 或者係一啲普通 Nickname 嗰啲嘅啦」→ 只收 member UUID，永不收 username／nickname；member list→ID 由 agent 自己判斷 | U17、§3.1 |
+| 3 | 「agent 自己有個機制睇到新 email」係程式讀取抑或人手／通知 | ✅ **已結（用戶 2026-12-12 確認）**：「agent 收信係自己有條路自己自動收嘅…你唔好理佢啦…佢會自動觸發一啲事」→ 自動接收並自動觸發，機制不屬本設計範圍；不做 reader／digest | U18、§1、§8 |
+| 4 | 實際地址：sender `notify@gee2046.com`；各 agent 收件地址清單 | ⏳ 開工後部署前要備（用戶提供）；不影響 CLI／Worker 寫作 | §3.2 binding 白名單、§5 |
+| 5 | Linear `viewer { organization { id urlKey } }` 欄位存在性 | ⏳ 上線前用 introspection 核一次（唔靠文件） | §3.2 exchange org allowlist |
 
 > 舊的第 2 項「push 憑證」已解決：分支已 push（§6.2）。
 
@@ -382,6 +387,8 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 
 **已按此修正的三處（v1.1）**：A6 降級為「待確認前提」並寫入 §9-1；A4 的張力寫成 U14（不自動復活，但 CLI 直接教你 `linear notify login`）；A2 寫入 §9-2。
 
+**2026-12-12 後續**：A6、A2、A10 三處已由用戶當面確認，**由「我的推論／待確認」升為「用戶確認的前提」**（U16／U17／U18），§9 第 1–3 項結案；A4 仍按 U14 處理（用戶未要求定時預續）。
+
 ### 10.2 安全審核：結論與我唔採納的一條
 
 - 判定：**「不可以照做落去」**——理由係 P0-1（token↔收件人綁定）「未封閉」。
@@ -407,3 +414,19 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 8. §7：拆成「CLI 可自動測」與「部署後才驗」兩組，新增 4 條驗收（405／無 CORS、跨 org 403、按人限流、logout 60 秒）。
 9. §9：由 2 項擴到 5 項，全部係一句話可答的前提確認。
 10. 新增本節（§10）。
+
+### 10.5 v1.1 → v1.1a 改動（2026-12-12，用戶當面回答三條前提）
+
+| 改動 | 位置 |
+| --- | --- |
+| 新增 U16／U17／U18 三條「用戶 2026-12-12 確認」決策，附原話逐字 | §1 |
+| 表頭「已確認的前提」改為含三條確認；刪去「前提中未被原話支持、待確認」一行 | 表頭 |
+| §9 由「仍未決（五項）」改為「前提確認（已結三項；餘兩項屬部署前資料／技術核實）」 | §9 |
+| 威脅表「同機多 agent 共用 key」由「低；若同機則升為中高」改為「不成立（前提已確認）」 | §4.2 |
+| §8「不做 reader／digest」的括號由「前提待確認」改為「U18 已確認」 | §8 |
+| §3.1 `linearUserId` 條加「永不接受 username／nickname（U17）」 | §3.1 |
+| U15 的落地由「前提需確認」改為「已由 U18 結案」 | §1 |
+| §10.1 補「2026-12-12 後續」：A6／A2／A10 升為用戶確認 | §10.1 |
+| `understanding-alignment.md`：A2／A6／A10 三條加「已確認」標註，並新增 §D「用戶原話確認」 | 另一檔 |
+
+**本輪只改文件：無 code 改動、無 Worker、無部署（用戶未講「開工」）。**

@@ -6,7 +6,7 @@
 
 | 檔案 | 內容 |
 | --- | --- |
-| `design.md` | **定案 v1.1**：決策登記冊（U1–U15，每條可追溯到用戶原話）、元件契約、安全守衛、Cloudflare 配置、驗收標準、仍未決 5 項 |
+| `design.md` | **定案 v1.1a**：決策登記冊（U1–U18，每條可追溯到用戶原話；U16–U18 為 2026-12-12 用戶當面確認的三條前提）、元件契約、安全守衛、Cloudflare 配置、驗收標準、前提確認（已結 3 項） |
 | `understanding-alignment.md` | 「用戶原話 → 我的理解 → 落地機制」對照表；給第三方審核「兩者有無講同一件事」用 |
 | `audits/round-1-summary.md` | 第一輪 10 人獨立審核匯總與裁決（3 條 P0、7 條事實更正、9 條 P1） |
 | `audits/round-2-understanding.md` | 第二輪①：外部視角判斷「原話 vs 理解」是否同一件事（結論：0 條「兩件事」、7 條「偏了一點」） |
@@ -15,7 +15,7 @@
 
 ## 實作狀態
 
-- CLI：`feat/notify-email`（`95a3990` → `2b60fe6` → `c5c25f8`），`tests/sec-08-notify/` 16 個 test 全綠；有 5 項待修（見 `design.md` §6.4）。
+- CLI：`feat/notify-email`（`95a3990` → `2b60fe6` → `c5c25f8`），`tests/sec-08-notify/` 16 個 test 全綠；有 5 項待修（見 `design.md` §6.4）。**未開工修**（等用戶一句「開工」）。
 - Worker：未寫。
 - Cloudflare 側：未配置。
 
