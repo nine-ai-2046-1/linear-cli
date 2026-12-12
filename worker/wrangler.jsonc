@@ -21,10 +21,11 @@
 
   "durable_objects": {
     "bindings": [
+      // class_name only: the namespace is created by the migration below on first
+      // deploy (wrangler 4 rejects a hand-written namespace_id here).
       {
         "name": "RATE_LIMITER",
-        "class_name": "RateLimiter",
-        "namespace_id": "<PLACEHOLDER_DO_NAMESPACE_ID>"
+        "class_name": "RateLimiter"
       }
     ]
   },

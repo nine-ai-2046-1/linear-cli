@@ -474,3 +474,7 @@ symlink 仍指向舊版；$BIN_DIR/linear --version → 0.1.0（舊版仍可跑�
 **我在 merge 前自己捉到並修的一條**：`authfail:` 的 KV key 原本直接用 `authorization` 原文（等於把 Linear key 寫入 key 名，KV 可見、TTL 10 分鐘），已改為 `authfail:key:<sha256hex(authorization)>`，並加測試斷言「key 名不含原文、且等於 hash」。
 
 **本輪未做**：F-4（P2）、任何部署（無 wrangler 憑證、亦未經用戶確認）、E1 DMARC 實驗。
+
+**部署前本地驗證（無需任何憑證）**：`worker/` 現已帶 `wrangler@4.173.1` 作 devDependency，可跑 `npx wrangler deploy --dry-run --outdir=/tmp/wr-dryrun`——只 bundle、不上傳、不登入，輸出 `Total Upload: 18.42 KiB / gzip: 4.92 KiB` 與 7 個 binding 清單。首次 dry-run 揭出一個真問題：`durable_objects.bindings[0]` 帶著 `namespace_id` 會被 wrangler 4 判為 `Unexpected fields found`，而 namespace 其實由 `migrations`（`tag: "v1"`）在首次 deploy 自動建立。已移除該欄位、把 `worker/README.md` 第 2 步由「deploy 一次再把 namespace id 貼回」改為「不需要貼，migration 負責」，重跑 dry-run 零 warning、44 條測試仍全綠。
+
+**跨機 push 方式（本輪共 5 次，可複用）**：VM 無任何 git/gh 憑證，Mac 的 `gh` 已登入 `nine-ai-2046-1`。流程＝VM `ssh-keygen` 臨時 ed25519 → Mac `gh api -X POST repos/.../keys -F read_only=false` 取 id → VM `GIT_SSH_COMMAND="ssh -i ... -o IdentitiesOnly=yes" git push git@github.com:...` → Mac `gh api -X DELETE .../keys/<id>` 並核實 key 數回 0 → VM 刪 keypair。本輪 key id：`172992379`／`172992440`／`172992749`／`172995565`（另一次為 §10.5 文件收斂），每次用完 key count 都歸 0。

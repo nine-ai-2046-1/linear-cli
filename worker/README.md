@@ -43,8 +43,11 @@ Tests run against an in-memory Miniflare KV + the real RateLimiter Durable Objec
 No secrets required: the Linear Bearer arrives per request.
 
 1. KV namespace: create one, paste its id into `kv_namespaces[0].id` (`<PLACEHOLDER_KV_NAMESPACE_ID>`).
-2. Durable Object: run `wrangler deploy` once to register `RateLimiter`; paste the
-   returned namespace id into `durable_objects.bindings[0].namespace_id`.
+2. Durable Object: nothing to paste. The `RateLimiter` class is registered by the
+   `migrations` entry (`tag: "v1"`) on the first `wrangler deploy`; the binding
+   carries `class_name` only (wrangler 4 rejects a hand-written `namespace_id`).
+   Validate the whole config with `npx wrangler deploy --dry-run` (no account, no
+   upload).
 3. `send_email` binding `SEND_EMAIL`:
    - `allowed_destination_addresses`: platform-level recipient allowlist field
      (comma-separated agent addresses); the code mirrors it in
