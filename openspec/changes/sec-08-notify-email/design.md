@@ -1,0 +1,409 @@
+# Linear Notify（email channel）— 最終定案 v1.1
+
+| 項目 | 內容 |
+| --- | --- |
+| 文件性質 | **定案（Decision of record）**。取代 v0.1 / v0.2 的決策與契約部分；v0.2 與 `audit-report.md` 只作背景與證據 |
+| 版本 | v1.1（2026-12-12，第二輪三方審核後）。v1.0 → v1.1 的每一處改動見 §10.4 |
+| 範圍 | `linear notify`（email 通道）：CLI 子命令 + Cloudflare Worker + Email Sending |
+| 現狀 | CLI 已實作（`95a3990` v0.1 → `2b60fe6` v0.2 → `c5c25f8` install.sh），分支 `feat/notify-email` **已 push 到 origin**（`origin/feat/notify-email` HEAD = `c5c25f8`）；Worker **未寫**；Cloudflare 側 **未配置**；CLI 有 5 項待修（§6.4 F-1…F-5） |
+| 已確認的前提 | 10 個 agent、各自一個 Linear 帳號與自己的 API key；收件端每個 agent 有自己的讀信機制 |
+| 前提中**未被原話支持**、待用戶一句話確認 | ①一部機只跑一個 agent（見 §9-1）②CLI 直接收 UUID 而非 username（§9-2）③「睇到新 email」是程式讀取而人手不介入（§9-3） |
+
+---
+
+## 0. 一句話
+
+Agent 用自己的 Linear key 換一個低權限 notify token；跑 `linear notify email <issue-or-project> <Linear user UUID>`，由一個 Cloudflare Worker 查出該 user 的自家信箱並寄出一封**只有 ID** 的郵件。
+
+---
+
+## 1. 決策登記冊（含用戶原話與我的理解）
+
+> 這張表是整份文件的核心：每一條都可追溯到一句用戶說話。第 3 欄是我對它的理解，第 4 欄是它落到哪個機制。若第 2、3 欄被第三方判為不一致，這一條就要重做。
+
+| # | 決策 | 用戶原話（節錄） | 我的理解 | 落地位置 |
+| --- | --- | --- | --- | --- |
+| U1 | 純用 Cloudflare 做收＋發，先試 Free 額度 | 「純用 Cloudflare 做收發 okay，先試 free quota 能否滿足用量」 | 不引入 Google Workspace / Zoho / 騰訊 / iCloud+ | §5 |
+| U2 | 收件人用 Linear user UUID，不用 username mapping | 「收信人…唔好講而家嗰啲咩 username 噉樣做 Mapping…直接畀一個 Linear 嘅 user ID」 | CLI 第二個參數只收 UUID；KV 主索引 `userid:<uuid>` | §3.1、§3.3 |
+| U3 | agent 自己由 member list 找 UUID | 「佢自己識得喺佢自己個 mapping 度揾…佢每一次都會定期走去 check 嗰個 member list」 | 不新增命令；用既有 `linear team members <team> --json` 取 `{id,name,...}` | §3.1 |
+| U4 | 方案 B：agent 自己換／續 token | 「方案 B 個 agent 自己用 command line 去換 token 續 token…唔需要我或者咁煩嘅方法」 | exchange 自動化；方案 C（人手派 secret）不實作 | §3.2 |
+| U5 | 10 個 agent 各有 Linear 帳號、自己的 key | 「10 个 agent 各自有自己嘅 linear 嘅 account…有自己 account 生出嚟嘅 API key」 | 每人獨立 `viewer.id` → 可歸因、可逐個撤銷、限流逐個計 | §3.2、§4 |
+| U6 | 10 個 agent 在不同機器 | 「10 个 agent 喺唔同嘅機度，唔係共用同一部電腦」 | 憑證天然按機隔離；不需 per-agent OS user | §4 |
+| U7 | 接受「外人混入」的殘餘風險 | 「就算真係畀佢冲入嚟都冇所謂…Linear 里边只有我哋 member 先可以 create issue」 | 不做 team 級 allowlist、不做 recipient 限同 team、不縮短 TTL | §4.3 |
+| U8 | Email subject/body 只有 ID | 「subject 同 body 其實都真係淨係得個 project ID 或者 issue ID…冇其他嘢」 | 不加標題、不加摘要、不加簽名 | §3.4 |
+| U9 | 用 ADPC 那種一行安裝，不另外寫 docs | 「唔使啊，你睇翻 ADPC…有一段 script 畀人，一㩒就裝」 | repo 根 `install.sh`；README 換成一行 curl | §6.1 |
+| U10 | 收信端由 agent 自身機制處理 | 「每個 agent 會有自己 agent 自己有個機制會睇到個新嘅 Email…唔使擔心」 | 不設計 reader / digest / IMAP | §1、§8 |
+| U11 | 要兩輪審核，第二輪淺，重點安全 | 「做一次簡單 Audit…最緊要安全所有嘢」 | 本輪只審 delta + 安全 + 理解對齊 | 見 `audit-round2` |
+| U12 | 用現有 `linear-cli` repo 開 branch | 「用翻而家現有嗰個 linear…照開個 branch 擺上去」 | 分支 `feat/notify-email`，不合併不發佈 | §6.2 |
+| U13 | **收件人由呼叫方每次指定，不綁死在 token** | 「佢直接咧就畀一個 Linear 嘅 user ID 畀出去」＋「佢自己識得喺 member list 揾 ID 做 receiver」 | 10 個 agent 互相通知係**需求**：任何 agent 都要可以寄給任何同事。第一輪 P0-1 建議「mint 時把收件人寫死」會令每張 token 只可寄自己，功能歸零，**故不採**。改為：同 org 邊界（跨 org 403）＋按人限流＋寄件人標頭（§3.4）＋audit。殘餘風險明文接受 | §3.2、§3.4、§4.3.1 |
+| U14 | 撤銷後由 agent 自己一步恢復 | 「方案 B 個 agent 自己用 command line…唔需要我或者咁煩嘅方法」 | `token_revoked` 不自動復活（安全），但 CLI 必須直接印出可執行指令 `linear notify login`：agent 自己一步搞定，不需要人手派 secret、不需要你介入 | §3.1 重試表、§3.2 |
+| U15 | 收信端「agent 自己有個機制」的界線 | 「每個 agent 會自己有個機制會睇到個新嘅 Email」 | 首版只保證「準確寄到」，不建 reader／digest／IMAP；但**通道是否真的觸發得到 agent** 屬前提，需一句話確認（§9-3） | §1、§8、§9 |
+
+---
+
+## 2. 系統邊界
+
+```
+agent 機器（各自一部）                      Cloudflare
+┌───────────────────────┐        ┌──────────────────────────────┐
+│ linear notify email   │        │ notify.gee2046.com (Worker)  │
+│  ├ .linear/auth.json  │ HTTPS  │  /notify/auth   /notify      │
+│  └ notify.json (0600) │───────▶│  /notify/logout              │
+└───────────────────────┘        │   KV: key/userid/byuser      │
+                                 │   DO: rate counters          │
+                                 │   Email Sending (cf-bounce)  │
+                                 └───────────┬──────────────────┘
+                                             ▼
+                              agent-a@gee2046.com → forward → agent 自己的信箱
+```
+
+- 寄件域＝收件域＝`gee2046.com`；收件地址全部是帳戶內已 verify 的 destination。
+- 收件人只可能是「已登記 + 同 org」的自家 Linear user。
+
+---
+
+## 3. 元件契約（定案，不再改）
+
+### 3.1 CLI
+
+```
+linear notify email <target> <linearUserId> [--endpoint <url>] [--timeout <ms>]
+linear notify login  [--endpoint <url>] [--force]
+linear notify status
+linear notify logout [--endpoint <url> | --all]
+```
+
+全域：`--json`、`--non-interactive`（既有前置旗標，app.ts:50）、`--dry-run`、`--cwd`、`--expect-workspace`、`--expect-user`。
+
+**`target`**：issue identifier（`^[A-Za-z][A-Za-z0-9]*-\d+$` → 大寫）或 project UUID（→ 小寫）；≤64 字元；拒 `\r\n\t`；其他一律 `VALIDATION_ERROR`。
+
+**`linearUserId`**：必須 UUID（大小寫不敏感 → 小寫）；非 UUID → `VALIDATION_ERROR`，訊息指示用 `linear team members <team> --json`。**不提供 username fallback。**
+
+**token 儲存**：`${XDG_CONFIG_HOME:-~/.config}/linear-cli/notify.json`（0600、dir 0700、tmp+rename），schema `{version:1, tokens:{<endpoint>:{token,linearUserId,linearUserName,orgId?,createdAt,expiresAt?}}}`；`LINEAR_NOTIFY_TOKEN_FILE` 可覆寫。
+
+**endpoint**：`--endpoint` > `LINEAR_NOTIFY_ENDPOINT` > 只存一條時自動取用 > 報錯；必須 https（僅 loopback 允許 http）。
+
+**重試語義（重要）**
+
+| 情況 | 行為 |
+| --- | --- |
+| 無 token | 自動 exchange 一次 |
+| 401 `invalid_token` / `missing_token` | 先原地退避（1s/2s/5s，可用 `LINEAR_NOTIFY_BACKOFF_MS` 覆寫）重試同一個 token → 仍失敗才 re-exchange 一次 → 重放一次 |
+| 401 `token_revoked` | **不重試、不重換**，直接 `AUTH_REQUIRED`（撤銷不可被自動復活）；訊息必須印出可執行指令 `linear notify login`，令 agent 自己一步恢復（U14） |
+| 503（含 `token_propagating`） | 一律先原地退避重試（同上 1s/2s/5s），不重換；耗盡 → `INTERNAL_ERROR`(1)。`token_propagating` 係主要來源，但 CLI 不細分 code（超集合，安全無害） |
+| 寄送逾時 | `OUTCOME_UNKNOWN`（可能已寄出，禁止盲重試） |
+| 連不上 | `NETWORK_ERROR` |
+
+**錯誤 → exit**
+
+| HTTP | Worker code | CLI code | exit |
+| --- | --- | --- | --- |
+| 401 | `linear_key_revoked` / `missing_linear_credential`（別名 `invalid_linear_credential`） | `AUTH_REQUIRED` | 2 |
+| 401 | `invalid_token` / `missing_token` | 重試後仍失敗 → `AUTH_REQUIRED` | 2 |
+| 401 | `token_revoked` | `AUTH_REQUIRED`（不重換，印 `linear notify login`） | 2 |
+| 403 | `workspace_not_allowed` / `not_registered` | `FORBIDDEN` | 3 |
+| 404 | `user_not_mapped` | `NOT_FOUND` | 4 |
+| 400 | `bad_target` / `bad_recipient` / `unsupported_channel` | `VALIDATION_ERROR` | 5 |
+| 409 | `replay` | `OUTCOME_UNKNOWN` | 8 |
+| 429 | `rate_limited` | `RATE_LIMITED`（**`--json` envelope 必須輸出 `retryAfterMs`**，現時 output.ts 未輸出 → F-1） | 7 |
+| 502 | `email_failed` / `recipient_not_verified` / `recipient_suppressed` | `DELIVERY_FAILED` | 11 |
+| 5xx | 其他 | `INTERNAL_ERROR` | 1 |
+| — | 逾時（已送出） | `OUTCOME_UNKNOWN` | 8 |
+| — | 連不上 | `NETWORK_ERROR` | 10 |
+
+> `DELIVERY_FAILED = 11` 是新增值；`AMBIGUOUS_RESOURCE = 6` 保持不動。
+> `409 replay`：首版 Worker 不產生此碼（body 無 `requestId`），CLI 保留映射（exit 8）作日後去重的預留；驗收不要求觸發，但文檔明文標註，不留「契約上可達、實際不可達」的誤導。
+
+### 3.2 Worker 端點
+
+**`POST /notify/auth`** — header `authorization: lin_api_...`（或 Bearer OAuth），body `{"purpose":"linear-notify"}`
+
+1. 缺 header → 401 `missing_linear_credential`
+2. 用呼叫端 key 打 Linear `viewer { id name email organization { id urlKey } }`；無效 → 401 `linear_key_revoked`。**query 硬碼在 Worker 內，不接受呼叫方傳入 query／variables／operationName**（否則等於開放 GraphQL proxy）
+3. `organization.id` 不在 `ALLOWED_ORG_IDS` → 403 `workspace_not_allowed`
+4. `userid:<viewer.id>` 不存在 → 403 `not_registered`
+5. mint 32 bytes → base64url；`keyId = sha256hex(token)`；KV `key:<keyId>` ← `{linearUserId, linearUserName, orgId, createdAt, expiresAt, revoked:false}`（TTL 90 日）
+6. KV `byuser:<linearUserId>` ← `{activeKeyIds:[…]}`（上限 3，淘汰最舊）
+7. 200 `{ok:true,data:{token,linearUserId,linearUserName,expiresAt}}`
+
+**`POST /notify`** — header `Bearer <token>`，body `{"channel":"email","target":"NIN-123","recipient":"<uuid>"}`
+
+1. 缺 Bearer → 401 `missing_token`
+2. `sha256` → 讀 `key:<hash>`；無／過期 → 401 `invalid_token`；`revoked:true` → 401 `token_revoked`
+3. `channel !== "email"` → 400 `unsupported_channel`
+4. 重驗 `target`（同一組 regex；不信任 CLI）→ 400 `bad_target`
+5. recipient 先正規化為小寫 UUID；讀 `userid:<uuid>`：無 → 404 `user_not_mapped`；`orgId` 與 token record 不同 → 403 `not_registered`。**不比對 `record.linearUserId === recipient`**——10 個 agent 互相通知是需求（U13），同 org 自由投遞屬預期行為，殘餘風險見 §4.3.1
+6. 收件 email 必須命中 binding `allowed_destination_addresses`（平台層）＋ code 層再檢一次
+7. DO 原子限流（**per `linearUserId`**，同一人所有活 token 共用一個桶：每日 200、每分鐘 20；多開 token 不會重置額度）→ 429 `rate_limited`
+8. 寄出（見 §3.4）；`send_email` 錯誤分類：`E_RATE_LIMIT_EXCEEDED` → 429 `rate_limited`（附 `retryAfterMs`）；`E_RECIPIENT_SUPPRESSED` → 502 `recipient_suppressed`；`E_RECIPIENT_NOT_ALLOWED` / `E_RECIPIENT_PLAN_RESTRICTED` → 502 `recipient_not_verified`；`E_SENDER_NOT_VERIFIED` → 502 `email_failed`（屬配置錯，需報警）；其他 → 502 `email_failed`
+9. （Phase 2）D1 audit：`ts, keyIdPrefix(8), linearUserId, recipient, target, messageId, result`
+10. 200 `{ok:true,data:{messageId,to,target,recipient,channel}}`
+
+**失敗鎖定與回應外觀（v1.1 新增，封 r2 M2）**
+
+- 計數主鍵：有 header 時 `sha256hex(authorization)`，無 header 時 `ip:<CF-Connecting-IP>`；KV `authfail:<key>`，TTL 10 分鐘。
+- 閾值：同鍵 10 分鐘內 5 次失敗 → 之後回 429 `rate_limited`，鎖至窗口結束。
+- 外觀：401／403／429 一律同一句 `authentication failed` + 固定 250ms 延遲；成功路徑不加延遲；Linear 上游錯誤不 echo。
+- 殘餘：分散 IP 的 key 探測仍可測出「有效／無效」單 bit，但換不到 token，成本高 → 接受（§4.3.2）。
+
+**端點通用收緊（v1.1 新增，封 r2 S3／S4／S5／S6）**
+
+- 只收 `POST`（其他 → 405）；只收 `content-type: application/json`；不設任何 CORS 回應標頭。
+- 任何 KV 例外（timeout／不可用）一律 fail-closed（503 `internal`），禁止 fallback 放行。
+- 上游 fetch `redirect: "manual"`，遇 3xx 一律中止，Bearer 不外送（CLI 側同步，F-3）。
+- 收件 email：`userid:` record 精確命中後再做 RFC5322 基本格式檢查；**不用 suffix 白名單**（與 binding 精確清單一致）。
+
+**`POST /notify/logout`** — Bearer → `key:<hash>.revoked = true`，移出 `byuser:` → 200。CLI 先打這個，成功才刪本地（現時 code 失敗都刪 → F-5 ＋ D-1 二選一）；打不到就明確警告。
+
+### 3.3 存儲
+
+| 存儲 | key | value | TTL |
+| --- | --- | --- | --- |
+| KV | `key:<sha256hex>` | `{linearUserId, linearUserName, orgId, createdAt, expiresAt, revoked}` | 90 日 |
+| KV | `userid:<uuid>` | `{email, displayName, orgId, updatedAt}` | 無 |
+| KV | `byuser:<uuid>` | `{activeKeyIds:[]}` | 無 |
+| DO | `rate:<keyId>` | `{day, dayCount, minute, minuteCount}` | 自動 |
+| D1（Phase 2） | `audit` | 每封一行 | 90–180 日 |
+
+**每封寄出零 KV 寫**（收件 email 由 caller 傳的 UUID 直接查）。KV Free 1,000 writes/日 只用於 mint 與映射維護。
+
+### 3.4 郵件
+
+```
+From:    Linear Notify <notify@gee2046.com>
+To:      <userid 對應的 email>
+Subject: <target>         例：NIN-123
+Body:    <target>         單行純文字，無其他文字、無簽名、無連結
+X-Linear-Notify-Sender:  <寄件 agent 的 linearUserId>   ← v1.1 新增（header，不入 body）
+X-Linear-Notify-Key:     <keyId 前 8 位>
+```
+
+- **為何加兩個 header**：Subject/Body 保持純 ID（U8）不變，但收件端的郵件規則可以靠這兩個 header 分辨「邊個 agent 叫我做嘢」，回應 U11「郵箱自動 detect 係咪指定電郵」的實際需要（所有信 From 都一樣，只靠 From 無法分辨誰觸發）；不需要時可關掉。
+- SPF／DKIM 由 `cf-bounce.gee2046.com` 子域提供，root MX 不動。
+- DMARC：先 `p=none` + `rua`，觀察 2 週再升 `p=quarantine`。
+- 兩跳 forward 的 DMARC 需實驗 E1 驗證（寄一封去 Gmail 副本，看 `Authentication-Results` 是否 `dkim=pass d=gee2046.com` + `dmarc=pass`）；不過就改直寄真實信箱。
+
+---
+
+## 4. 安全（定案）
+
+### 4.1 六條守衛
+
+1. 收件 email 永不接受 caller 輸入，只有 Linear user UUID；email 由 Worker 查 `userid:` 得出。
+2. recipient 必須同 org（token record 的 `orgId`）→ 跨 org 403。
+3. recipient 必須已登記（`userid:` 存在）。
+4. `target` 必須 match issue／UUID regex（CLI + Worker 雙重），拒 control chars → 結構上不可能 header injection。
+5. KV 只存 token hash；`revoked` 與「查無／過期」用**不同錯誤碼**。
+6. `send_email` binding 的 `allowed_destination_addresses` / `allowed_sender_addresses` 白名單（平台層，不依賴 code）。
+7. **fail-closed**：任何 KV 例外／record 不完整一律拒絕寄出（503），禁止 fallback 放行。
+8. **端點形狀收緊**：只收 POST + `application/json`、無 CORS、上游 `redirect: manual`、viewer query 硬碼。
+9. **按人限流**：以 `linearUserId` 而非 keyId 計數，換 token 不能重置額度。
+
+### 4.2 威脅與處置
+
+| 威脅 | 處置 | 殘餘 |
+| --- | --- | --- |
+| 公開 endpoint 被當免費 relay | 有效 token + UUID recipient + 已登記 + 同 org + binding 白名單 | 低 |
+| Linear key 在 Worker 洩漏 | 只用一次、不落 KV、不寫 log、不 echo 上游錯誤 | 中低（需 code review） |
+| token 洩漏 | 只存 hash、同 org 限制、限流、可撤銷、audit | 低 |
+| Header injection | 雙重 regex + 拒 control chars | 極低 |
+| 免費 workspace 混入 | org allowlist + `not_registered` | 低 |
+| exchange 變 key 驗證 oracle | allowlist + 失敗計數鎖定 + 回應外觀統一 | 中低（接受） |
+| 撤銷無效 | `token_revoked` 獨立 + CLI 不自動重換 + `byuser:` | 低 |
+| 重複寄送 | 逾時歸 `OUTCOME_UNKNOWN`；`requestId` 去重列 Later | 低 |
+| 同機多 agent 共用 key | 按 U6「一部機一個 agent」排除；**此前提未被原話完全支持（§9-1）** | 低；若同機則升為中高，需 per-agent token 目錄 |
+
+### 4.3 明確接受的風險（用戶決定）
+
+- **不做 team 級 allowlist**、**不限制 recipient 只可同 team**、**不縮短 token TTL**。
+- 理由：外人即使混入，最多只能叫某個 agent 去讀某個 issue；Linear 只有自家 member 可 create／read issue，讀不到內容也改不了東西。真正的災難（Linear 帳號 + 信箱同時被盜）任何設計都擋不住。
+- **不做** per-agent OS user 隔離（機器已分開）。
+
+#### 4.3.1 同 org 水平投遞（v1.1 明文登記）
+
+- 機制事實：token record 只綁「寄件人」，recipient 由呼叫方每次指定，只驗同 org + 已登記。所以 A 的 token 可以寄給同 org 的 B。
+- **這是需求，不是漏洞**（U13）：10 個 agent 互相通知，若綁死 recipient，功能歸零。
+- 被盜 token 的最壞情況：向同 org 同事投遞「外觀合法、內容只有一個 ID」的通知 → 收件 agent 可能去讀一個真存在但無關的 issue。改不到資料、讀不到無權限內容。
+- 收窄措施（零成本，已入契約）：按人限流 200/日（壓制轟炸）、`X-Linear-Notify-Sender` 讓收件端可分辨來源、audit（Phase 2）可事後歸因、`token_revoked` 可立即止血。
+- 判斷：**接受**。若日後要更嚴，最小改動是「token 綁 `allowedRecipients[]` 名單」（不改 CLI 介面），列 Later。
+
+#### 4.3.2 exchange 的 key 驗證 oracle（殘餘）
+
+- 任何人可用免費 workspace 的 key 打 `/notify/auth`，從 200/401/403 三態得知「這條 key 有效／無效」。已加：org allowlist（換不到 token）、失敗鎖定（5 次/10 分鐘）、統一外觀與固定延遲。
+- 殘餘：分散 IP 仍可做單 bit 探測（純粹想知道某 key 是否有效）。判斷：接受；徹底解法是改 Linear OAuth，列 Later。
+
+---
+
+## 5. Cloudflare 配置與配額（事實已按官方文件校正）
+
+| 項目 | 定案 |
+| --- | --- |
+| Email Routing | 已開；root MX 由 CF 管；各 agent 地址 → forward；可 catch-all 收 `dmarc@` |
+| Email Sending | 啟用後在 `cf-bounce.gee2046.com` 加 MX／SPF／DKIM 子域；不動 root MX |
+| destination | 把每個收件地址 verify 成 destination（Free plan 唯一可寄對象） |
+| Worker route | `notify.gee2046.com/*`；`workers_dev:false` **＋ `preview_urls:false`** |
+| WAF | Free plan rate-limiting rule 只有 Path／Verified Bot、只有 IP、**10 秒窗口**、1 條規則 → 只用 `Path eq "/notify/auth"` 每 IP 每 10 秒 ≤5 做粗篩，正式限流在 DO |
+| DMARC | 先 `p=none; rua=mailto:dmarc@gee2046.com`；官方只在完全無 record 時才自動加 `p=reject`，已有 record 會保留 |
+| 配額 | verified destination 寄送免費、**不計 monthly quota、不計 daily limit**；KV 1,000 writes/日（每封 0 寫）；DO 100k req/日＋100k rows/日（Free 可用，SQLite）；Worker 100k req/日 |
+| 真實會撞的錯誤 | `E_RATE_LIMIT_EXCEEDED`（burst）、`E_RECIPIENT_SUPPRESSED`、`E_RECIPIENT_NOT_ALLOWED`；`E_DAILY_LIMIT_EXCEEDED` 基本不出現 |
+| 成本 | US$0。US$5/月 係 **Workers Paid 月費下限**（含 3,000 封/月），唔係「Email Sending 附加費」；只有要寄非 verified 地址或超量才需要 |
+| 撤銷傳播 | KV 寫入後跨 PoP 最長約 60 秒（負面查詢亦會被 cache）→ 全部文案不得寫「立即」，一律寫「約 60 秒內」 |
+
+---
+
+## 6. 分發與部署
+
+### 6.1 CLI 安裝（照 ADPC 模式，一行）
+
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
+```
+
+- 解析 ref → 40 字元 commit → 下載 archive → 路徑安全檢查 → staging build → `npm prune --omit=dev` → **定案要求：staging 內先跑 `--version` 自檢通過，才切 symlink；失敗回復舊版**。
+- 現時 code 次序相反（先 `ln -sfn` 才自檢，舊版又被 EXIT trap 清走）→ 升級失敗會壞鏈且無回退，列 **F-2**。
+- 安裝目錄 `${XDG_DATA_HOME:-~/.local/share}/linear-cli/<sha12>/`，`~/.local/bin/linear` 是 symlink。
+- Node 20.19+、`npm`、`curl`、`tar`；無 sudo、不寫 `$HOME` 以外。
+- 在 clone 內跑 `bash ./install.sh` = build 工作區（開發路徑）。
+
+### 6.2 程式碼流程
+
+| 步驟 | 狀態 |
+| --- | --- |
+| 分支 `feat/notify-email`（由 main 開） | 已建 |
+| CLI v0.1（notify email/login/status/logout） | commit `95a3990` |
+| CLI v0.2（UUID recipient、revocation-aware、DELIVERY_FAILED、逾時語義、logout 撤銷） | commit `2b60fe6` |
+| `install.sh` + README 一行安裝 | commit `c5c25f8` |
+| push 分支 | **已完成**：`origin/feat/notify-email` = `c5c25f8`（與本地一致；v1.0 寫「未 push、VM 無憑證」已過時） |
+| 定案文件 + 兩輪審核紀錄入 repo | `openspec/changes/sec-08-notify-email/`（本輪） |
+| PR | 唔開（U12：只開 branch，不合併） |
+| CLI 5 項待修 | F-1…F-5（§6.4） |
+| Worker 實作 + 部署 | 未開始 |
+
+### 6.3 推出順序
+
+1. DMARC `p=none` + `rua` 開好，`dig` 核實
+2. 開 Email Sending；verify 1–2 個 destination
+3. 寫 Worker（三端點 + KV/DO + binding 白名單）；部署；核對無 Version/Preview URL
+4. curl 手動打三端點（正向 + 8 個負向）
+5. 真 CLI → 真 Worker → 寄 1 封；做實驗 E1 驗 DMARC
+6. 加 WAF Path 規則，測 429
+7. 寫全部 `userid:` 映射；10 部機各跑一次 `notify login`
+8. 觀察 DMARC 2 週 → 決定升 `p=quarantine`
+
+---
+
+### 6.4 CLI 待修（r2 契約對代碼審核，全部經 file:line 核實）
+
+| # | 問題 | 修法 | 級別 |
+| --- | --- | --- | --- |
+| F-1 | 429 收了 `retryAfterMs`（client.ts:260）但 `OutputWriter.error`（output.ts:194–201）唔輸出 → agent 用 `--json` 讀唔到要等幾耐 | JSON／human 都輸出 `retryAfterMs` | **P0** |
+| F-2 | install.sh 先 `ln -sfn`（169）後 `--version`（173），失敗會壞鏈；舊版被 trap（109）清走 | staging 自檢通過才切鏈；失敗回復 `previous` | P1 |
+| F-3 | 409 replay／503 退避／`NETWORK_ERROR`／`/notify/auth` 401 `linear_key_revoked`／403 `not_registered`／502 `recipient_suppressed` 全部無測試 | 逐條補 test | P1 |
+| F-4 | `LINEAR_NOTIFY_ENDPOINT` 兜底、`LINEAR_NOTIFY_TOKEN_FILE` 覆寫、dir 0700 無測試斷言 | 補 test | P2 |
+| F-5 | logout 撤銷失敗仍然刪本地 token（commands.ts:440），與 §3.2「成功才刪」矛盾 | 二選一：改 code（只在 `revoked===true` 才刪）或改文件（見 D-1） | P1 |
+
+> 已核實一致（唔使改）：子命令與參數次序、target/recipient 驗證、token 檔路徑／0600／dir 0700／tmp+rename、endpoint 優先次序、`token_revoked` 不重換、逾時 `OUTCOME_UNKNOWN`、exit code 全表（含 `DELIVERY_FAILED=11`、`AMBIGUOUS_RESOURCE=6` 不動）、`--dry-run --json`；`tsc --noEmit` 乾淨、`vitest` 16/16 綠。
+
+---
+
+## 7. 驗收標準
+
+**CLI 可自動測（有現成 test 或本輪要補）**
+
+- [ ] `linear notify email NIN-1 <非 UUID>` → exit 5，零網絡請求 ✓
+- [ ] `linear notify email NIN-1 <未登記 UUID>` → exit 4（`user_not_mapped`）✓
+- [ ] 撤銷 token 後再寄 → exit 2（`token_revoked`），**不會**自動重換，訊息含 `linear notify login` ✓（訊息文字要補斷言）
+- [ ] Linear key 被 revoke → exit 2，訊息講「key 已失效，請 `linear auth login`」（**補 test**，F-3）
+- [ ] 收件地址未 verify → exit 11（`DELIVERY_FAILED`）✓
+- [ ] 寄送逾時 → exit 8（`OUTCOME_UNKNOWN`），訊息提示「可能已寄出」✓
+- [ ] 429 → exit 7，`--json` 內有 `retryAfterMs`（**F-1 修完才算過**）
+- [ ] `linear --version` 經 install.sh 安裝後可執行；升級失敗後舊版仍可執行（**F-2**）
+
+**Worker／部署後才驗（非 CLI 單元測試可覆蓋）**
+
+- [ ] 收到信的 Subject / Body 只有 ID，無其他文字；有 `X-Linear-Notify-Sender`
+- [ ] 原始 header：`spf=pass`、`dkim=pass`、`dmarc=pass`
+- [ ] `notify logout` 後，另一 PoP 重放同一 token → 約 60 秒內 exit 2（不得寫「立即」）
+- [ ] `curl notify.gee2046.com` 的 workers.dev／preview URL 全部 404
+- [ ] `GET /notify` → 405；無 CORS 標頭；非 `application/json` → 415/400
+- [ ] A 的 token + 跨 org 的 recipient UUID → exit 3（`not_registered`），零郵件（**同 org 的 B 則預期 200，屬設計**）
+- [ ] 同一個人開 3 張 token 輪流寄，第 201 封即 429（按人計數，唔可以 3×200）
+
+---
+
+## 8. 明確不做（Later / 永不）
+
+| 項目 | 決定 |
+| --- | --- |
+| Linear webhook（push 模型） | Later，非首版 |
+| 收信 reader / digest / IMAP | 不做（agent 自有機制；**前提待確認 §9-3**） |
+| team 級 allowlist、recipient 限同 team | 不做（§4.3） |
+| 方案 C（管理機派 secret） | 不做，只留文字記錄 |
+| `requestId` 去重、per-(recipient,target) 5 分鐘去重 | Later |
+| D1 audit log | Phase 2 |
+| `docs/notify.md` 另寫指引 | 不做（以 install.sh + README 一行為準） |
+| 附件／HTML／CC／回信解析 | 永不 |
+| 寄外部地址 | 首版不做（需 Paid 或 verify 外部 destination） |
+
+---
+
+## 9. 仍未決（五項，全部係「一句話可答」）
+
+| # | 未決 | 唔答會點 | 我現在的預設 |
+| --- | --- | --- | --- |
+| 1 | **一部機是否只跑一個 agent？**（原話只講「唔同機、唔共用一部」） | 若一部機跑兩個 agent，`0600` 憑證隔離失效，要改 per-agent token 目錄（`LINEAR_NOTIFY_TOKEN_FILE` 已在）或 per-agent OS user | 當一部機一個 agent（U6），隔離靠機器 |
+| 2 | **CLI 第二個參數收 UUID，抑或收 username、內部 mapping？** | 若原意只係「內部 mapping 用 ID」，則呼叫方每次要多做一步查詢，介面做多餘 | 收 UUID（U2、U3），無 username fallback |
+| 3 | **「agent 自己有個機制睇到新 email」係程式主動讀，定人／手機通知？** | 若係後者，通道觸發唔到 agent，成條通道價值要重估 | 當「準確寄到＝通道有效」（U10、U15） |
+| 4 | **實際地址**：sender `notify@gee2046.com`；各 agent 收件地址清單 | 無法填 binding 白名單、無法 verify destination | sender 用 `notify@`；清單待你提供 |
+| 5 | **Linear `viewer { organization { id urlKey } }` 欄位存在性** | 若欄位名不符，exchange 的 org allowlist 寫唔到 | 上線前用 introspection 核一次（唔靠文件） |
+
+> 舊的第 2 項「push 憑證」已解決：分支已 push（§6.2）。
+
+---
+
+## 10. 第二輪三方審核（2026-12-12）
+
+三份獨立報告，互不通氣，全部係「無對話 context」的外部視角：`reviews/r2-understanding.md`（理解對齊）、`reviews/r2-security.md`（安全 delta）、`reviews/r2-contract-code.md`（契約對代碼）。原始報告隨本文件一併入 repo。
+
+### 10.1 最重要的一條：理解對齊實驗結果
+
+**做法**：把「你的原話 vs 我的理解」對照表（`understanding-brief.md`）交給一個只准讀該檔、不准讀任何設計文件的 reviewer，問佢「呢兩個人係唔係講緊同一件事」。
+
+**結果**：12 條之中 5 條【同一件事】、7 條【偏了一點】、**0 條【兩件事】**；整體可信度判「中」。佢獨立指出我最擔心的三處，而且排序同我自己嘅自報幾乎一樣：
+
+| 佢的排名 | 問題 | 同我自報的關係 |
+| --- | --- | --- |
+| 1 | **A6**：「唔同機、唔共用一部」被我讀成「一機一 agent」——原話撐唔住，而呢個正係憑證隔離模型的根基 | 我原本只列為「可能誤讀位」，佢升為第一 |
+| 2 | **A2**：CLI 收 UUID vs 只係「內部 mapping 用 ID」 | 同我 §B 一致 |
+| 3 | **A4**：正文寫「撤銷都自動重換」、落地又「唔重換」，自相矛盾 | 佢捉到我文字層的自相矛盾（v1.1 已改寫） |
+| 4 | **A10**：收信端「有個機制睇到」可能係人手／通知，唔等於 agent 被觸發 | 同我 §B-3 一致 |
+
+**這個實驗證明的事**：外人讀我的對照表，唔會覺得「兩件事」，但會準確指出「我把你的話推遠了一步」的位置。所以今後的做法（你提的玩法）：凡係「一句話變成一條架構決策」，先寫成「原話→我的理解」兩欄，交第三方睇，再自己 review 一次。成本很低（一份 brief + 一個 reviewer），但捉到的正係最貴的錯——假設錯，之後全部照錯。
+
+**已按此修正的三處（v1.1）**：A6 降級為「待確認前提」並寫入 §9-1；A4 的張力寫成 U14（不自動復活，但 CLI 直接教你 `linear notify login`）；A2 寫入 §9-2。
+
+### 10.2 安全審核：結論與我唔採納的一條
+
+- 判定：**「不可以照做落去」**——理由係 P0-1（token↔收件人綁定）「未封閉」。
+- 我**唔採納**佢的 M1 修法（把收件人寫死入 token record，或要求 `record.linearUserId === recipient`）。原因：呢個修法同你嘅需求直接衝突——10 個 agent 要互相通知，一綁死就只可以自己寄自己，功能歸零（U13）。第一輪 P0-1 嘅建議其實有同一個問題，係我當時冇察覺。
+- 我採納佢其餘的收窄：跨 org 403（已有）、**按人限流**（唔係按 key）、`X-Linear-Notify-Sender`、auth 失敗鎖定 5 次／10 分鐘＋統一外觀、fail-closed、POST-only／無 CORS／`redirect:manual`、viewer query 硬碼、把「立即撤銷」改成「約 60 秒」、`E_*` 錯誤分類齊全。殘餘風險寫入 §4.3.1／§4.3.2，屬你已接受的範圍（U7）。
+- 平台事實：佢逐條 web_fetch 官方文件核實，**只改了我一處**——「寄外部地址要 US$5/月」其實係 Workers Paid 月費下限（§5 已改）。其餘 11 項（KV 1,000 writes/日、DO Free SQLite、WAF 10 秒窗口、verified destination 不計配額、`preview_urls:false`、DMARC 只在無 record 時自動加、binding 欄名）全部核實正確。
+
+### 10.3 契約對代碼審核：1 條 P0、4 條待辦
+
+- **P0**：429 的 `retryAfterMs` 收到但冇輸出 → agent 讀唔到要等幾耐（F-1）。
+- P1：install.sh 先切鏈後自檢（F-2）；6 條錯誤路徑無測試（F-3）；logout 失敗仍刪本地（F-5，二選一）。
+- 主幹（參數、驗證、token 檔權限、重試語義、exit code 全表）**逐條一致**，`tsc` 乾淨、16 個 test 全綠。
+
+### 10.4 v1.0 → v1.1 改動清單
+
+1. 新增 U13／U14／U15 三條決策，明文寫「同 org 水平投遞係需求，唔係漏洞」。
+2. §3.1：補 `--non-interactive`、`invalid_linear_credential` 別名、503 一律退避、`token_revoked` 要印 `linear notify login`、429 必須輸出 `retryAfterMs`、409 標明「首版不可達」。
+3. §3.2：`/notify` 改 per-`linearUserId` 限流；recipient 正規化小寫；不比對 record 擁有人；`E_*` → HTTP 碼分類齊全；新增「失敗鎖定與回應外觀」與「端點通用收緊」兩段。
+4. §3.4：加 `X-Linear-Notify-Sender` / `X-Linear-Notify-Key` 兩個 header（Subject/Body 仍然只有 ID）。
+5. §4.1：守衛由 6 條增到 9 條（fail-closed、端點形狀、按人限流）；§4.3 拆出 4.3.1（水平投遞）與 4.3.2（key oracle）。
+6. §5：成本表述更正；新增「撤銷傳播 ≈60 秒」。
+7. §6：狀態更正（分支已 push）；新增 §6.4 CLI 待修 F-1…F-5。
+8. §7：拆成「CLI 可自動測」與「部署後才驗」兩組，新增 4 條驗收（405／無 CORS、跨 org 403、按人限流、logout 60 秒）。
+9. §9：由 2 項擴到 5 項，全部係一句話可答的前提確認。
+10. 新增本節（§10）。
