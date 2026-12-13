@@ -24,8 +24,14 @@ import {
   splitList,
 } from "./http.js";
 
-/** Hardcoded viewer query — never accept a caller-supplied query/variables/operationName. */
-const VIEWER_QUERY = "query NotifyViewer { viewer { id name email organization { id urlKey } } }";
+/**
+ * Hardcoded viewer query — never accept a caller-supplied query/variables/operationName.
+ *
+ * `email` is intentionally NOT selected: the Linear profile email is unrelated to where
+ * notify mail is delivered, so the Worker never sees it and cannot compare it
+ * (design.md §3.3, user instruction 2026-12-13).
+ */
+const VIEWER_QUERY = "query NotifyViewer { viewer { id name organization { id urlKey } } }";
 
 const TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days
 const AUTH_FAIL_LIMIT = 5;
@@ -82,7 +88,6 @@ async function fetchViewer(authorization: string, apiUrl: string): Promise<Viewe
     viewer: {
       id: viewer.id,
       name: viewer.name ?? "",
-      email: viewer.email ?? "",
       organization: { id: viewer.organization.id, urlKey: viewer.organization.urlKey },
     },
   };

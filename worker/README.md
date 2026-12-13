@@ -30,7 +30,10 @@ Tests run against an in-memory Miniflare KV + the real RateLimiter Durable Objec
 
 - `NOTIFY_KV` (KV namespace):
   - `key:<sha256hex(token)>` — key record (linearUserId, orgId, expiresAt, revoked).
-  - `userid:<uuid>` — recipient email/org record (email never caller-supplied).
+  - `userid:<uuid>` — recipient email/org record (email never caller-supplied). **This is the
+  only source of a delivery address.** It is maintained by the deployer and is unrelated to
+  the user's Linear profile email: never compare the two, never seed it from `viewer.email`
+  (the viewer query does not even select `email`).
   - `byuser:<uuid>` — reverse index of active key IDs (max 3, oldest evicted).
   - `authfail:<sha256hex(authorization)>` / `authfail:ip:<CF-Connecting-IP>` — failed-auth
     counter, TTL 600 s; 5 failures lock for the window (429).
@@ -45,7 +48,10 @@ the Workers Free plan** — sending to verified destination addresses is free an
 not count toward monthly or daily quotas (2026-11-24 changelog), so Workers Paid is
 not needed at any step.
 
-1. KV namespace: create one, paste its id into `kv_namespaces[0].id` (`<PLACEHOLDER_KV_NAMESPACE_ID>`).
+1. KV namespace: create one, paste its id into `kv_namespaces[0].id` (`<PLACEHOLDER_KV_NAMESPACE_ID>`),
+   then seed one `userid:<uuid>` record per agent, e.g.
+   `userid:a1347cea-63f3-4f85-bad3-a5366e46bb4b` =
+   `{"email":"szopencode@agentmail.to","displayName":"szopencode","orgId":"4b04ee96-418a-4d9e-adb9-0114d4f994eb","updatedAt":"..."}`.
 2. Durable Object: nothing to paste. The `RateLimiter` class is registered by the
    `migrations` entry (`tag: "v1"`, `new_sqlite_classes`) on the first
    `wrangler deploy`; the binding carries `class_name` only (wrangler 4 rejects a
@@ -60,11 +66,13 @@ not needed at any step.
      (comma-separated agent addresses); the code mirrors it in
      `ALLOWED_DESTINATION_ADDRESSES` (defense in depth).
    - `allowed_sender_addresses`: `notify@gee2046.com` (verified sender).
-4. `vars`:
-   - `ALLOWED_ORG_IDS`: comma-separated Linear organization IDs allowed to mint.
+4. `vars` (already filled with the real values for the first agent):
+   - `ALLOWED_ORG_IDS`: `4b04ee96-418a-4d9e-adb9-0114d4f994eb` (NineAI) — comma-separated
+     Linear organization IDs allowed to mint.
    - `ALLOWED_DESTINATION_ADDRESSES`: code-layer mirror of the allowlist above.
    - `SENDER_ADDRESS`: `notify@gee2046.com`; `LINEAR_API_URL` defaults to the
      official GraphQL endpoint.
 
-`workers_dev: false` and `preview_urls: false` are set; the file carries no
-`account_id`, zone id, real IDs, or credentials.
+`workers_dev: false`, `preview_urls: false` and the route `notify.gee2046.com/*`
+(zone `gee2046.com`) are set; the file carries no `account_id`, zone id, real KV/DO IDs,
+or credentials.

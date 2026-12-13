@@ -64,10 +64,15 @@ export interface ByUserRecord {
   activeKeyIds: string[];
 }
 
-/** Shape returned by the hardcoded Linear `viewer` query. */
+/**
+ * Shape returned by the hardcoded Linear `viewer` query.
+ *
+ * `email` is deliberately absent: the Linear profile email has no relation to the
+ * delivery address (which lives only in `userid:<uuid>.email`), and asking for it would
+ * invite the forbidden "do they match?" check (design.md §3.3, user instruction 2026-12-13).
+ */
 export interface LinearViewer {
   id: string;
   name: string;
-  email: string;
   organization: { id: string; urlKey?: string };
 }

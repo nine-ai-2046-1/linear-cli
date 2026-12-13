@@ -3,6 +3,7 @@ import type { KeyRecord } from "../src/env.js";
 import {
   installSendStub,
   mintToken,
+  mockViewer,
   ORG_ALLOWED,
   ORG_OTHER,
   overrideEnv,
@@ -10,6 +11,7 @@ import {
   readJson,
   RECIPIENT_EMAIL,
   RECIPIENT_UID,
+  SENDER_EMAIL,
   SENDER_UID,
   seedRecipient,
   seedUser,
@@ -308,4 +310,45 @@ describe("POST /notify", () => {
       }
     });
   }
+
+  // User instruction 2026-12-13: the Linear profile email and the notify delivery address
+  // are unrelated; sometimes identical, often not. The recipient address comes only from
+  // KV `userid:<uuid>.email`, and no "do they match?" check may exist anywhere.
+  it("delivers to the KV-mapped address even when the Linear profile email differs", async () => {
+    const PROFILE_EMAIL = "linear-profile-only@example.com"; // never a destination
+    const DELIVERY_EMAIL = "agent-b@gee2046.com"; // verified destination, KV-mapped
+
+    // Sender: KV mapping says SENDER_EMAIL, but Linear's viewer email is PROFILE_EMAIL.
+    await seedUser(SENDER_UID, SENDER_EMAIL, ORG_ALLOWED, "Sender");
+    mockViewer({ id: SENDER_UID, orgId: ORG_ALLOWED, name: "Sender", email: PROFILE_EMAIL });
+    const mint = await postJson("/notify/auth", { purpose: "linear-notify" }, {
+      authorization: "lin_api_test_secret",
+    });
+    expect(mint.status).toBe(200); // a mismatch must NOT be a reason to reject
+    const token = (await readJson(mint)).data.token as string;
+
+    // Minting must not have rewritten the mapping from the profile email.
+    const mapping = JSON.parse((await workerEnv().NOTIFY_KV.get(`userid:${SENDER_UID}`))!) as {
+      email: string;
+    };
+    expect(mapping.email).toBe(SENDER_EMAIL);
+
+    // Recipient: KV says DELIVERY_EMAIL; their Linear profile email (if it were read) is
+    // PROFILE_EMAIL. Nothing in /notify talks to Linear, and the network is off here.
+    await seedRecipient(RECIPIENT_UID, DELIVERY_EMAIL);
+    const sent = installSendStub();
+
+    const res = await postJson(
+      "/notify",
+      { channel: "email", target: "NIN-123", recipient: RECIPIENT_UID },
+      { authorization: `Bearer ${token}` },
+    );
+    expect(res.status).toBe(200); // no 403, no fallback
+    const body = await readJson(res);
+    expect(body.data.to).toBe(DELIVERY_EMAIL);
+    expect(body.data.to).not.toBe(PROFILE_EMAIL);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe(DELIVERY_EMAIL);
+    expect(sent[0]!.to).not.toBe(PROFILE_EMAIL);
+  });
 });

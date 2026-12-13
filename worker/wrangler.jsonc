@@ -1,7 +1,7 @@
 {
   // linear-notify email Worker configuration.
-  // Authoring placeholders: real IDs/secrets are filled at deployment time; this file
-  // contains no account_id, zone_id, real KV/DO IDs, or CF credentials.
+  // Contains no account_id, zone_id, real KV/DO IDs, or credentials. The org id and the
+  // single destination address below are real, non-secret configuration (2026-12-13).
   "name": "linear-notify",
   "compatibility_date": "2025-09-23",
   "main": "src/index.ts",
@@ -11,6 +11,11 @@
   "preview_urls": false,
 
   "observability": { "enabled": true },
+
+  // User-confirmed endpoint (2026-12-13). No workers.dev / preview URL is exposed.
+  "routes": [
+    { "pattern": "notify.gee2046.com/*", "zone_name": "gee2046.com" }
+  ],
 
   "kv_namespaces": [
     {
@@ -42,7 +47,7 @@
     {
       "name": "SEND_EMAIL",
       "allowed_destination_addresses": [
-        "<PLACEHOLDER_AGENT_ADDRESS_1@gee2046.com>"
+        "szopencode@agentmail.to"
       ],
       "allowed_sender_addresses": ["notify@gee2046.com"]
     }
@@ -50,9 +55,11 @@
 
   "vars": {
     // Comma-separated Linear organization IDs allowed to mint tokens.
-    "ALLOWED_ORG_IDS": "<PLACEHOLDER_COMMA_SEPARATED_LINEAR_ORG_IDS>",
+    // NineAI (verified with `lin user list`, 2026-12-13).
+    "ALLOWED_ORG_IDS": "4b04ee96-418a-4d9e-adb9-0114d4f994eb",
     // Code-layer mirror of allowed_destination_addresses (comma-separated).
-    "ALLOWED_DESTINATION_ADDRESSES": "<PLACEHOLDER_COMMA_SEPARATED_AGENT_ADDRESSES>",
+    // One address per verified destination; add each agent as it is onboarded.
+    "ALLOWED_DESTINATION_ADDRESSES": "szopencode@agentmail.to",
     "SENDER_ADDRESS": "notify@gee2046.com",
     "LINEAR_API_URL": "https://api.linear.app/graphql"
   }

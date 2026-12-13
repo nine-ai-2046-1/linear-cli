@@ -18,7 +18,7 @@ declare module "cloudflare:test" {
     intercept(options: {
       path: string | RegExp | ((p: string) => boolean);
       method?: string | RegExp | ((m: string) => boolean);
-      body?: string | RegExp;
+      body?: string | RegExp | ((body: string) => boolean);
     }): MockChain;
     cleanMocks?: () => void;
   }

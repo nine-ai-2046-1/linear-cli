@@ -41,6 +41,7 @@ Agent 用自己的 Linear key 換一個低權限 notify token；跑 `linear noti
 | U16 | **一部機一個 agent**（2026-12-12 用戶確認） | 「Agent 一定係一人一部機嘅啦」 | A6 由「我的推論」升為「用戶確認」：`0600` 憑證隔離成立，不需 per-agent OS user；工作機上不假設會有兩個 agent 共用同一個 token 目錄 | §2、§4.2、§4.3 |
 | U17 | **CLI 第二個參數只收 Linear member ID（UUID），永不收 username／nickname**（2026-12-12 用戶確認） | 「一定係 send Linear 做 member ID 嘅啦，唔會再會有舊時嘅所謂咩 user name 或者係一啲普通 Nickname 嗰啲嘅啦」（另：agent 自己用 linear CLI 取最新 member list，list 上有 nickname 同 unique member ID，由 agent 自己判斷邊個 member 再取 ID） | A2 + A3 結案：CLI 收 UUID 的設計成立；member list→ID 的智能判斷留在 agent 側，CLI 不做 name 解析、不做 mapping 服務 | §3.1 |
 | U18 | **收信端＝agent 自己自動接收並自動觸發**，機制不屬本設計範圍（2026-12-12 用戶確認） | 「agent 收信係自己有條路自己自動收嘅，我唔知佢點做，但佢自己收到啦，你唔好理佢啦…佢會自動觸發一啲事」 | A10 結案：不做 reader／digest／IMAP，也不需再問「人看到抑或 agent 被觸發」；本設計只負責「準確寄到」，觸發由 agent 自身負責 | §1、§8 |
+| U19 | **Linear profile email 與寄件地址無關，禁止一致性檢查**（2026-12-13 用戶指示） | 「Linear user 的 profile email 與我們寄件的收件地址可以完全不同，不准做任何『兩者是否一致』的檢查…用戶會為 agent 另開新信箱專收 notify，有時剛好等於 Linear 帳號那個 email，有時不是」 | 收件地址唯一來源＝`userid:<uuid>.email`（部署方維護）；Worker 連 `viewer.email` 都不查（query 不選該欄位），亦禁止把它當 fallback 寫入；「不相等」永不構成拒絕理由 | §3.3、§4.1 守衛 10 |
 
 ---
 
@@ -172,6 +173,12 @@ CLI 側語義（**已定案 2026-12-12，D-1 採「改文件」**）：先打這
 
 **每封寄出零 KV 寫**（收件 email 由 caller 傳的 UUID 直接查）。KV Free 1,000 writes/日 只用於 mint 與映射維護。
 
+**收件地址唯一來源（U19，用戶 2026-12-13 指示）**：`userid:<uuid>.email` 由部署方維護，與該 user 的 Linear profile email **無關聯**——用戶會為 agent 另開信箱專收 notify，有時剛好等於 Linear 帳號那個 email，有時不是。因此：
+
+- **禁止任何「profile email 是否等於收件地址」的一致性檢查**，`/notify/auth` 與 `/notify` 都不得因「不相等」而拒絕。
+- Worker 連 `viewer.email` **都不查**（viewer query 只取 `id name organization{id urlKey}`），令該值根本不會進入 Worker，結構上不可能被誤用。
+- **禁止**把 `viewer.email` 當 fallback 寫入 `userid:`；映射只由部署方寫入（見 §9 的實際映射表）。
+
 ### 3.4 郵件
 
 ```
@@ -203,6 +210,7 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 7. **fail-closed**：任何 KV 例外／record 不完整一律拒絕寄出（503），禁止 fallback 放行。
 8. **端點形狀收緊**：只收 POST + `application/json`、無 CORS、上游 `redirect: manual`、viewer query 硬碼。
 9. **按人限流**：以 `linearUserId` 而非 keyId 計數，換 token 不能重置額度。
+10. **profile email 與寄件地址無關聯，禁止一致性檢查**（U19，用戶 2026-12-13）：viewer query 不選 `email`；`/notify` 只用 `userid:<uuid>.email`；無 fallback 寫入。測試 `notify.test.ts`「delivers to the KV-mapped address even when the Linear profile email differs」＋`auth.test.ts`「never asks Linear for the profile email」把關（後者已做 mutation 負向驗證：query 一加回 `email` 即紅）。
 
 ### 4.2 威脅與處置
 
@@ -246,7 +254,7 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | Email Routing | 已開；root MX 由 CF 管；各 agent 地址 → forward；可 catch-all 收 `dmarc@` |
 | Email Sending | 啟用後在 `cf-bounce.gee2046.com` 加 MX／SPF／DKIM 子域；不動 root MX |
 | destination | 把每個收件地址 verify 成 destination（Free plan 唯一可寄對象） |
-| Worker route | `notify.gee2046.com/*`；`workers_dev:false` **＋ `preview_urls:false`** |
+| Worker route | **`notify.gee2046.com/*`（用戶 2026-12-13 確認）**，`zone_name: gee2046.com`，已寫入 `wrangler.jsonc`；`workers_dev:false` **＋ `preview_urls:false`** |
 | WAF | Free plan rate-limiting rule 只有 Path／Verified Bot、只有 IP、**10 秒窗口**、1 條規則 → 只用 `Path eq "/notify/auth"` 每 IP 每 10 秒 ≤5 做粗篩，正式限流在 DO |
 | DMARC | 先 `p=none; rua=mailto:dmarc@gee2046.com`；官方只在完全無 record 時才自動加 `p=reject`，已有 record 會保留 |
 | 方案前提 | **全程 Cloudflare Free，零付費**（用戶 2026-12-12 明確要求）。以下每一項都已逐條核過 Free 額度，結論見 §10.7 |
@@ -365,8 +373,16 @@ X-Linear-Notify-Key:     <keyId 前 8 位>
 | 1 | 一部機是否只跑一個 agent | ✅ **已結（用戶 2026-12-12 確認）**：「Agent 一定係一人一部機嘅啦」→ 一機一 agent，`0600` 隔離成立，不做 per-agent OS user | U16、§2、§4.2 |
 | 2 | CLI 第二個參數收 UUID 抑或 username／mapping | ✅ **已結（用戶 2026-12-12 確認）**：「一定係 send Linear 做 member ID 嘅啦，唔會再會有舊時嘅所謂咩 user name 或者係一啲普通 Nickname 嗰啲嘅啦」→ 只收 member UUID，永不收 username／nickname；member list→ID 由 agent 自己判斷 | U17、§3.1 |
 | 3 | 「agent 自己有個機制睇到新 email」係程式讀取抑或人手／通知 | ✅ **已結（用戶 2026-12-12 確認）**：「agent 收信係自己有條路自己自動收嘅…你唔好理佢啦…佢會自動觸發一啲事」→ 自動接收並自動觸發，機制不屬本設計範圍；不做 reader／digest | U18、§1、§8 |
-| 4 | 實際地址：sender `notify@gee2046.com`；各 agent 收件地址清單 | ⏳ 開工後部署前要備（用戶提供）；不影響 CLI／Worker 寫作 | §3.2 binding 白名單、§5 |
-| 5 | Linear `viewer { organization { id urlKey } }` 欄位存在性 | ⏳ 上線前用 introspection 核一次（唔靠文件） | §3.2 exchange org allowlist |
+| 4 | 實際地址：sender `notify@gee2046.com`；各 agent 收件地址清單 | 🔄 **部分已定（2026-12-13）**：第一條映射已給（見下）；其餘 agent 地址陸續補 | §3.2 binding 白名單、§5 |
+| 5 | Linear `viewer { organization { id urlKey } }` 欄位存在性 | ✅ **已解**：`ALLOWED_ORG_IDS` 已用 `lin user list` 對出 NineAI `4b04ee96-418a-4d9e-adb9-0114d4f994eb`，org 欄位可用 | §3.2 exchange org allowlist |
+
+**2026-12-13 已定事實（用戶提供，直接寫入配置）**
+
+| 項目 | 值 |
+| --- | --- |
+| `ALLOWED_ORG_IDS` | `4b04ee96-418a-4d9e-adb9-0114d4f994eb`（NineAI，`lin user list` 核對） |
+| 端點 hostname | `notify.gee2046.com`（route `notify.gee2046.com/*`，zone `gee2046.com`） |
+| 第一條 `userid:` 映射 | `a1347cea-63f3-4f85-bad3-a5366e46bb4b`（szopencode，深圳OC同學）→ `szopencode@agentmail.to` |
 
 > 舊的第 2 項「push 憑證」已解決：分支已 push（§6.2）。
 
@@ -518,3 +534,25 @@ symlink 仍指向舊版；$BIN_DIR/linear --version → 0.1.0（舊版仍可跑�
 **兩個要你知嘅非阻斷事項（我冇私自改架構）**
 1. **KV 寫入額度可被灌爆（可用性，非金錢）**：`/notify/auth` 失敗計數現時寫 KV（每個新 `authorization` 或新 IP 一個新 key）。有人用大量隨機 token／IP 打，理論上可以燒穿 1,000 writes／日，之後合法 mint 會 fail-closed 503。現有 5 次／10 分鐘鎖定只擋同一 key／同一 IP。要收緊的話有兩條路（(a) 把失敗計數搬入現有 DO、(b) 靠 WAF 規則）——兩者都會改動已定案契約，等你決定，我唔自行改。
 2. **destination verify 要人手點一次**：每個 agent 地址加入 verified destination 時，CF 會寄一封確認信，要有人（或 agent 自己）點確認。你說 agent 自己會收信並自動觸發，那步理論上可由 agent 自理；若不行就要你點 10 次。
+
+### 10.8 新硬性規則：profile email 與寄件地址無關（2026-12-13）
+
+**用戶指示**：「Linear user 的 profile email 與我們寄件的收件地址可以完全不同，不准做任何『兩者是否一致』的檢查」——因為 agent 的 notify 信箱是新開的，有時剛好等於 Linear 帳號 email，有時不是。
+
+**code 現況與改動（commit 見下）**
+
+| 檢查點 | 改動前 | 改動後 |
+| --- | --- | --- |
+| viewer GraphQL query | `viewer { id name email organization { id urlKey } }` | **去掉 `email`**：`viewer { id name organization { id urlKey } }` — 值根本不會進入 Worker |
+| `LinearViewer` 型別 | 有 `email: string` | 已刪，型別層亦不可能誤用 |
+| `/notify/auth` 是否比對 | 無比對（從來冇） | 保持：不比對、不拒絕 |
+| `/notify` 收件地址來源 | 只讀 `userid:<uuid>.email` | 保持；**亦確認冇**「`viewer.email` 寫入 `userid:`」的 fallback（本來就冇，現在明文禁止） |
+
+**新增兩條測試（47 條全綠）**
+
+1. `notify.test.ts` → `delivers to the KV-mapped address even when the Linear profile email differs`：sender 的 Linear profile email = `linear-profile-only@example.com`、KV `userid:` = `agent-b@gee2046.com`，mint 必須 200（不因不相等拒絕）；mapping 不被 mint 改寫；`/notify` 必須 200 並 `to = agent-b@gee2046.com`（不得 403、不得寄 profile email、不得 fallback）。
+2. `auth.test.ts` → `never asks Linear for the profile email`：用只匹配「query 不含 email」的 interceptor，若 query 重新加上 `email` 就無 interceptor 命中、fail-closed，測試即紅。**已做 mutation 負向驗證**：把 `email` 加回 `VIEWER_QUERY` → 該測試確實 FAIL；還原後全綠。
+
+**同日寫入配置的三個已定事實（用戶提供）**：`ALLOWED_ORG_IDS = 4b04ee96-418a-4d9e-adb9-0114d4f994eb`（NineAI，`lin user list` 核對）、端點 `notify.gee2046.com`（route 已入 `wrangler.jsonc`）、第一條映射 `a1347cea-63f3-4f85-bad3-a5366e46bb4b`（szopencode）→ `szopencode@agentmail.to`（同時寫入 binding `allowed_destination_addresses` 與 `ALLOWED_DESTINATION_ADDRESSES` 兩層）。
+
+**部署由用戶在 Mac 上執行**（CF 憑證只在 Mac 的 wrangler OAuth，VM 沒有）；本輪唔部署。

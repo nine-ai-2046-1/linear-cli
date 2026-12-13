@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fetchMock } from "cloudflare:test";
 import {
   mockViewer,
   ORG_ALLOWED,
@@ -169,5 +170,34 @@ describe("auth failure counter hygiene", () => {
     expect(names.length).toBeGreaterThan(0);
     expect(names.some((name) => name.includes(rawKey))).toBe(false);
     expect(names).toContain(`authfail:key:${await sha256hex(rawKey)}`);
+  });
+
+  // User instruction 2026-12-13: the Linear profile email is unrelated to the delivery
+  // address, so the Worker must never even read it. The viewer query is the only place it
+  // could enter; an interceptor that only matches an email-free query proves it is gone.
+  it("never asks Linear for the profile email", async () => {
+    await seedUser(SENDER_UID, SENDER_EMAIL, ORG_ALLOWED, "Agent A");
+    const origin = "https://api.linear.app";
+    (fetchMock.get(origin) as unknown as { cleanMocks?: () => void }).cleanMocks?.();
+    fetchMock
+      .get(origin)
+      .intercept({
+        path: "/graphql",
+        method: "POST",
+        body: (b: string) => !/email/i.test(b),
+      })
+      .reply(
+        200,
+        { data: { viewer: { id: SENDER_UID, name: "Agent A", organization: { id: ORG_ALLOWED, urlKey: "acme" } } } },
+        { headers: { "content-type": "application/json" } },
+      )
+      .persist();
+
+    const res = await postJson("/notify/auth", { purpose: "linear-notify" }, {
+      authorization: "lin_api_test_secret",
+    });
+    // A query that selected `email` would match no interceptor and fail closed (no network).
+    expect(res.status).toBe(200);
+    expect((await readJson(res)).data.linearUserId).toBe(SENDER_UID);
   });
 });
