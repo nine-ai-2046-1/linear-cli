@@ -11,6 +11,7 @@ export const ExitCode = {
     OUTCOME_UNKNOWN: 8,
     UNSUPPORTED_BY_PUBLIC_API: 9,
     NETWORK_ERROR: 10,
+    DELIVERY_FAILED: 11,
 };
 const CODE_TO_EXIT = {
     INTERNAL_ERROR: ExitCode.INTERNAL_ERROR,
@@ -23,6 +24,7 @@ const CODE_TO_EXIT = {
     OUTCOME_UNKNOWN: ExitCode.OUTCOME_UNKNOWN,
     UNSUPPORTED_BY_PUBLIC_API: ExitCode.UNSUPPORTED_BY_PUBLIC_API,
     NETWORK_ERROR: ExitCode.NETWORK_ERROR,
+    DELIVERY_FAILED: ExitCode.DELIVERY_FAILED,
 };
 export class CliError extends Error {
     code;

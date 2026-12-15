@@ -7,11 +7,24 @@ A modular, agent-first Linear CLI built on the official [`@linear/sdk`](https://
 ## Global Installation
 
 ```sh
-cd linear-cli
-npm install
-sh ./scripts/install-global.sh
-linear --version
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
 ```
+
+No sudo, nothing outside `$HOME`. Node.js 20.19+, `curl`, `tar` and `npm` are required. The installer resolves the ref to an immutable 40-char commit, builds it in a staging directory under `${XDG_DATA_HOME:-~/.local/share}/linear-cli/`, and only then swaps `~/.local/bin/linear`, so a failed upgrade never leaves a half-written CLI behind.
+
+```sh
+linear --version    # 0.1.0
+```
+
+Supply-chain pinning, private mirrors, or a non-default bin directory:
+
+```sh
+LINEAR_CLI_REF=<40-hex-commit-sha> /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
+GITHUB_TOKEN=<token> LINEAR_CLI_REF=main /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
+LINEAR_CLI_BIN_DIR="$HOME/bin" /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
+```
+
+Installs are versioned under `${XDG_DATA_HOME:-~/.local/share}/linear-cli/<sha12>/`, so several commits can coexist and switching is just a symlink. From a local clone, `bash ./install.sh` builds the working tree instead of downloading (development path). Make sure `~/.local/bin` is on `PATH`.
 
 ## Per-Folder Authentication Isolation
 

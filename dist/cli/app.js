@@ -6,6 +6,7 @@ import { registerAuthCommands } from "../modules/auth/commands.js";
 import { registerCollaborationCommands } from "../modules/collaboration/commands.js";
 import { registerIssueCommands } from "../modules/issues/commands.js";
 import { registerMetadataCommands } from "../modules/metadata/commands.js";
+import { registerNotifyCommands } from "../modules/notify/commands.js";
 import { registerPlanningCommands } from "../modules/planning/commands.js";
 import { registerWorkspaceCommands } from "../modules/workspace/commands.js";
 import { CLI_VERSION } from "../version.js";
@@ -57,6 +58,7 @@ export function createProgram(deps = {}) {
     registerPlanningCommands(program, getContext);
     registerMetadataCommands(program, getContext);
     registerAdvancedCommands(program, getContext);
+    registerNotifyCommands(program, getContext);
     for (const reg of EXTRA_REGISTRARS) {
         reg(program, getContext);
     }

@@ -1,0 +1,66 @@
+{
+  // linear-notify email Worker configuration.
+  // Contains no account_id, zone_id, real KV/DO IDs, or credentials. The org id and the
+  // single destination address below are real, non-secret configuration (2026-12-13).
+  "name": "linear-notify",
+  "compatibility_date": "2025-09-23",
+  "main": "src/index.ts",
+
+  // No workers.dev route and no version/preview URL (design.md §5; audit F7).
+  "workers_dev": false,
+  "preview_urls": false,
+
+  "observability": { "enabled": true },
+
+  // User-confirmed endpoint (2026-12-13). No workers.dev / preview URL is exposed.
+  "routes": [
+    { "pattern": "notify.gee2046.com/*", "zone_name": "gee2046.com" }
+  ],
+
+  "kv_namespaces": [
+    {
+      "binding": "NOTIFY_KV",
+      "id": "<PLACEHOLDER_KV_NAMESPACE_ID>"
+    }
+  ],
+
+  "durable_objects": {
+    "bindings": [
+      // class_name only: the namespace is created by the migration below on first
+      // deploy (wrangler 4 rejects a hand-written namespace_id here).
+      {
+        "name": "RATE_LIMITER",
+        "class_name": "RateLimiter"
+      }
+    ]
+  },
+
+  // Workers Free plan only accepts SQLite-backed Durable Objects, so the class
+  // must be declared with new_sqlite_classes (new_classes = KV backend, which
+  // fails on a Free account).
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RateLimiter"] }
+  ],
+
+  // Platform-level destination allowlist (guard 6); code layer mirrors it.
+  "send_email": [
+    {
+      "name": "SEND_EMAIL",
+      "allowed_destination_addresses": [
+        "szopencode@agentmail.to"
+      ],
+      "allowed_sender_addresses": ["notify@gee2046.com"]
+    }
+  ],
+
+  "vars": {
+    // Comma-separated Linear organization IDs allowed to mint tokens.
+    // NineAI (verified with `lin user list`, 2026-12-13).
+    "ALLOWED_ORG_IDS": "4b04ee96-418a-4d9e-adb9-0114d4f994eb",
+    // Code-layer mirror of allowed_destination_addresses (comma-separated).
+    // One address per verified destination; add each agent as it is onboarded.
+    "ALLOWED_DESTINATION_ADDRESSES": "szopencode@agentmail.to",
+    "SENDER_ADDRESS": "notify@gee2046.com",
+    "LINEAR_API_URL": "https://api.linear.app/graphql"
+  }
+}

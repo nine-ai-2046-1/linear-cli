@@ -7,11 +7,24 @@ English: [`README.md`](README.md)
 ## 全域安裝
 
 ```sh
-cd linear-cli
-npm install
-sh ./scripts/install-global.sh
-linear --version
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
 ```
+
+唔使 sudo，唔會寫 `$HOME` 以外任何位置。需要 Node.js 20.19+、`curl`、`tar`、`npm`。裝嘅過程會先將 ref 解析成 40 字元嘅 commit SHA，喺 `${XDG_DATA_HOME:-~/.local/share}/linear-cli/` 內嘅暫存目錄 build，成功之後才切換 `~/.local/bin/linear`，所以 build 失敗唔會留下半裝嘅 CLI。
+
+```sh
+linear --version    # 0.1.0
+```
+
+要釘死版本、用私有鏡像、或者改 bin 位置：
+
+```sh
+LINEAR_CLI_REF=<40-hex-commit-sha> /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
+GITHUB_TOKEN=<token> LINEAR_CLI_REF=main /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
+LINEAR_CLI_BIN_DIR="$HOME/bin" /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/linear-cli/main/install.sh)"
+```
+
+每次安裝會放喺 `${XDG_DATA_HOME:-~/.local/share}/linear-cli/<sha12>/`，多個 commit 可以並存，切換就係改一條 symlink。喺本機 clone 內跑 `bash ./install.sh` 會直接 build 工作區（開發用路徑），唔會下載。記得 `~/.local/bin` 要喺 `PATH`。
 
 ## 每個資料夾獨立 Linear 帳號登入
 
